@@ -4,6 +4,8 @@ from init_env import init_environment
 # will be removed once the hit process routines are plugins
 env = init_environment("qt5 geant4 clhep xercesc ccdb mlibrary cadmesh hipo c12bfields")
 env.Append(CXXFLAGS=['-std=c++17'])
+if env['OPT'] == "1":
+	env.Append(CXXFLAGS=['-O3', '-march=native', '-fno-math-errno'])
 
 # addressing shortcoming of geant4-config 10.7.4 not returning all libraries
 additional_libs = []
@@ -205,7 +207,8 @@ gemc_sources = Split("""
 	src/MEventAction.cc
 	src/MPrimaryGeneratorAction.cc
 	src/ActionInitialization.cc
-	src/MSteppingAction.cc""")
+	src/MSteppingAction.cc
+	src/MTrackingAction.cc""")
 
 env.Append(LIBPATH = ['#lib'])
 env.Prepend(LIBS=[

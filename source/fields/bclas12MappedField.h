@@ -1,11 +1,6 @@
-/// \file field.h 
-/// Defines the gemc Field class.\n
-/// \author \n Maurizio Ungaro
-/// \author mail: ungaro@jlab.org\n\n\n
 #ifndef CLAS12BINARYMAPPED_FIELD_H
 #define CLAS12BINARYMAPPED_FIELD_H 1
 
-// G4 headers
 #include "G4MagneticField.hh"
 
 extern "C" {
@@ -15,27 +10,16 @@ extern "C" {
 #include "magfieldutil.h"
 }
 
-// c++ headers
 #include <vector>
 #include <string>
 #include <iostream>
+#include <cmath>
 using namespace std;
-
-
-
-// define a mapped field
-/// \class gclas12BinaryMappedField
-/// <b>gclas12BinaryMappedField </b>\n\n
-/// This class defines gemc gclas12BinaryMappedField .\n
-/// It implements G4MagneticField::GetFieldValue
-/// that returns a magnetic field value at a point in space
 
 class gclas12BinaryMappedField : public G4MagneticField
 {
 public:
 	gclas12BinaryMappedField(string identity): identifier(identity) {
-
-		// initialize them to zero here, can be set by derived gfield::initialize
 		mapOrigin[0]   = 0;
 		mapOrigin[1]   = 0;
 		mapOrigin[2]   = 0;
@@ -43,77 +27,73 @@ public:
 		mapRotation[1] = 0;
 		mapRotation[2] = 0;
 		scaleFactor    = 1;
-		interpolation = "linear";
+		interpolation  = "linear";
 		verbosity      = 0;
-
+		solenoidPtr    = nullptr;
+		torusPtr       = nullptr;
+		combinedValuePtr = nullptr;
+		fastReady      = false;
 	}
 	~gclas12BinaryMappedField(){;}
 	
-	int verbosity;              ///< map verbosity
-	string identifier;          ///< Pointer to map in factory (for example, hostname / filename with path / date)
+	int verbosity;
+	string identifier;
 
-	// set by gfield::initialize
-	double mapOrigin[3];        ///< Displacement of map. This is used in GetFieldValue
-	double mapRotation[3];      ///< Rotation of map. This is used in GetFieldValue
-	double scaleFactor;         ///< copy of the gfield scaleFactor
-	string interpolation;       ///< map interpolation technique. Choices are "none", "linear", "quadratic"
-	string unit;                ///< field unit in the map
+	double mapOrigin[3];
+	double mapRotation[3];
+	double scaleFactor;
+	string interpolation;
+	string unit;
 
-	// returns the field at point x. This is a dispatcher for the various symmetries below
 	void GetFieldValue( const double x[3], double *Bfield) const;
 
-	// fields filenames
 	string solenoidMapFileName;
 	string torusMapFileName;
 
 	MagneticFieldPtr solenoidPtr;
 	MagneticFieldPtr torusPtr;
-
-	// map pointers
-	// Uses David's routine to return the BX BY BZ components
 	FieldValuePtr combinedValuePtr;
 
-	// precalculating values of the rotation angles so we don't do it at GetFieldValue time
 	double sinAlpha, cosAlhpa;
 	double sinBeta, cosBeta;
 	double sinGamma, cosGamma;
 
-	// sets the values above
 	void initializeMap();
-
+	void prepareFastCache();
 	void RotateField( double *Bfield) const;
-
-	// we want to rotate the field (axes), not the point
-	// so each rotation is the inverse of the point rotation
-	inline const double yRotX(double p[3]) const {return  p[1]*cosAlhpa + p[2]*sinAlpha;}
-	inline const double zRotX(double p[3]) const {return -p[1]*sinAlpha + p[2]*cosAlhpa;}
-
-	inline const double xRotY(double p[3]) const {return p[0]*cosBeta - p[2]*sinBeta;}
-	inline const double zRotY(double p[3]) const {return p[0]*sinBeta + p[2]*cosBeta;}
-
-	inline const double xRotZ(double p[3]) const {return  p[0]*cosGamma + p[1]*sinGamma;}
-	inline const double yRotZ(double p[3]) const {return -p[0]*sinGamma + p[1]*cosGamma;}
-
-	
 	void defineNamesAndType(string field_dir);
 
-private:
+	// Fast cached flat-grid metadata (thread-safe, zero mutable state in GetFieldValue)
+	bool fastReady = false;
+	bool hasRotation = false;
+	bool useInterp = true;
 
+	// Solenoid 2D (rho, z) cache
+	bool   solValid = false;
+	double solShiftX = 0, solShiftY = 0, solShiftZ = 0;
+	double solRhoMin = 0, solRhoMax = 0, solRhoMin2 = 0, solRhoMax2 = 0, solInvDRho = 0;
+	double solZMin = 0, solZMax = 0, solInvDZ = 0;
+	int    solNRho = 0, solNZ = 0;
+	double solScale = 0;
+	const FieldValue* solData = nullptr;
 
+	// Torus 3D (phi, rho, z) cache
+	bool   torValid = false;
+	bool   torSymm = false;
+	double torShiftX = 0, torShiftY = 0, torShiftZ = 0;
+	double torPhiMin = 0, torPhiMax = 0, torInvDPhi = 0;
+	double torRhoMin = 0, torRhoMax = 0, torRhoMin2 = 0, torRhoMax2 = 0, torInvDRho = 0;
+	double torZMin = 0, torZMax = 0, torInvDZ = 0;
+	int    torNPhi = 0, torNRho = 0, torNZ = 0, torN23 = 0;
+	double torScale = 0;
+	const FieldValue* torData = nullptr;
+
+	inline double yRotX(double *Bfield) const { return  Bfield[1] * cosAlhpa + Bfield[2] * sinAlpha; }
+	inline double zRotX(double *Bfield) const { return -Bfield[1] * sinAlpha + Bfield[2] * cosAlhpa; }
+	inline double xRotY(double *Bfield) const { return  Bfield[0] * cosBeta  - Bfield[2] * sinBeta;  }
+	inline double zRotY(double *Bfield) const { return  Bfield[0] * sinBeta  + Bfield[2] * cosBeta;  }
+	inline double xRotZ(double *Bfield) const { return  Bfield[0] * cosGamma + Bfield[1] * sinGamma; }
+	inline double yRotZ(double *Bfield) const { return -Bfield[0] * sinGamma + Bfield[1] * cosGamma; }
 };
 
 #endif
-
-
-
-
-
-
-
-
-
-
-
-
-
-

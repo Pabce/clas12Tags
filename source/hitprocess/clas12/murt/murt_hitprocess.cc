@@ -185,7 +185,7 @@ map<string, double>  murt_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 
 
 
-vector<identifier>  murt_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  murt_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	vector<identifier> yid = id;
 	class murt_strip murts;

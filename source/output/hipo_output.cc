@@ -101,7 +101,7 @@ void hipo_output::recordSimConditions(outputContainer *output, map <string, stri
 int hipo_output::getDetectorID(string hitType) {
 
     if (detectorID.find(hitType) != detectorID.end()) {
-        return detectorID[hitType];
+        return detectorID.at(hitType);
     } else {
         cout << " Error: " << hitType << " has no detector id. Exiting. " << endl;
         exit(601);
@@ -112,7 +112,7 @@ int hipo_output::getDetectorID(string hitType) {
 string hipo_output::getHipoVariableName(string trueInfoVar) {
 
     if (trueInfoNamesMap.find(trueInfoVar) != trueInfoNamesMap.end()) {
-        return trueInfoNamesMap[trueInfoVar];
+        return trueInfoNamesMap.at(trueInfoVar);
     } else {
         return trueInfoVar;
     }

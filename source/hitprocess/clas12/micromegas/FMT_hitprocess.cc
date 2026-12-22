@@ -151,7 +151,7 @@ map<string, double>FMT_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 
 
 
-vector<identifier>  FMT_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  FMT_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	G4ThreeVector   xyz    = aStep->GetPostStepPoint()->GetPosition();
 	G4ThreeVector  lxyz    = aStep->GetPreStepPoint()->GetTouchableHandle()->GetHistory()->GetTopTransform().TransformPoint(xyz); ///< Local Coordinates of interaction

@@ -615,7 +615,7 @@ map<string, double> cnd_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 // side   = identity[2].id; // side: 1 = left, 2 = right
 // direct = identity[3].id; // direct = 0, indirect = 1  << what we need to duplcate to 1 here
 
-vector<identifier>  cnd_HitProcess :: processID(vector<identifier> id, G4Step *step, detector Detector)
+vector<identifier>  cnd_HitProcess :: processID(vector<identifier> id, G4Step *step, const detector& Detector)
 {
 	vector<identifier> yid = id;
 	yid[0].id_sharing = 1; // sector (paddle number)

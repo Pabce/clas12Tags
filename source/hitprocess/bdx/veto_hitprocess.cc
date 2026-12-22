@@ -840,7 +840,7 @@ map<string, double> veto_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 }
 
 
-vector<identifier>  veto_HitProcess :: processID(vector<identifier> id, G4Step *step, detector Detector)
+vector<identifier>  veto_HitProcess :: processID(vector<identifier> id, G4Step *step, const detector& Detector)
 {
 	id[id.size()-1].id_sharing = 1;
 	return id;

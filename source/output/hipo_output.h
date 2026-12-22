@@ -100,7 +100,7 @@ public:
 	// notice the hittype is gemc specific
 	// need to change naming convention here to match reconstruction?
 	// defined here: https://github.com/JeffersonLab/clas12-offline-software/blob/8ed53986f8b1a2e6f3c5a63b1e6f6d7fd88020c9/common-tools/clas-detector/src/main/java/org/jlab/detector/base/DetectorType.java
-	map<string, int> detectorID = {
+	inline static const map<string, int> detectorID = {
 		{"bmt",     1},
 		{"bst",     2},
 		{"cnd",     3},
@@ -132,7 +132,7 @@ public:
 	int getDetectorID(string hitType) ;
 
 	// true info variable names are changed a bit in hipo schema
-	map<string, string> trueInfoNamesMap = {
+	inline static const map<string, string> trueInfoNamesMap = {
 		{"pid",     "pid"},
 		{"mpid",    "mpid"},
 		{"tid",     "tid"},

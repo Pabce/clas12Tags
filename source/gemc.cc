@@ -64,6 +64,7 @@ const char *GEMC_VERSION = "gemc 5.14" ;
 #include "string_utilities.h"
 #include "gemcUtils.h"
 #include "ActionInitialization.h"
+#include "warp_profiler.h"
 
 // c++ headers
 #include <unistd.h>  // needed for get_pid
@@ -395,6 +396,8 @@ int main(int argc, char **argv) {
 
     cout << " > Total gemc time: " << clockAllTaken / (double) CLOCKS_PER_SEC << " seconds. "
          << " Events only time: " << clockEventTaken / (double) CLOCKS_PER_SEC << " seconds. " << endl;
+
+    WarpProfiler::instance().dump();
 
     // closing db connection
     closeGdb();

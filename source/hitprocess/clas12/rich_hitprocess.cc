@@ -127,7 +127,7 @@ map<string, double> rich_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 #include "G4VisAttributes.hh"
 #include "G4ParticleTable.hh"
 
-vector<identifier> rich_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier> rich_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
         vector<identifier> yid = id;
         // id[0]: sector

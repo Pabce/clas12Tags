@@ -342,7 +342,7 @@ map<string, double> rtpc_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 
 
 
-vector<identifier>  rtpc_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  rtpc_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	//cout << " In processID ***************" << endl;
 	

@@ -433,7 +433,7 @@ map<string, double> ctof_HitProcess::integrateDgt(MHit* aHit, int hitn)
 	return dgtz;
 }
 
-vector<identifier> ctof_HitProcess::processID(vector<identifier> id, G4Step* aStep, detector Detector) {	
+vector<identifier> ctof_HitProcess::processID(vector<identifier> id, G4Step* aStep, const detector& Detector) {	
 	
 	vector<identifier> yid = id;
 	

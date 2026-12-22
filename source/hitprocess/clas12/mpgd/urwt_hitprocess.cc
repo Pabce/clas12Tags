@@ -129,7 +129,7 @@ map<string, double> urwt_HitProcess::integrateDgt(MHit *aHit, int hitn)
   return dgtz;
 }
 
-vector<identifier> urwt_HitProcess ::processID(vector<identifier> id, G4Step *aStep, detector Detector)
+vector<identifier> urwt_HitProcess ::processID(vector<identifier> id, G4Step *aStep, const detector& Detector)
 {
 
   if (urwtC.runNo == -1)

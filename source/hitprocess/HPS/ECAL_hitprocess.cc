@@ -95,7 +95,7 @@ map<string, double> ECAL_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 	return dgtz;
 }
 
-vector<identifier>  ECAL_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  ECAL_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	id[id.size()-1].id_sharing = 1;
 	return id;

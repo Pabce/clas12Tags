@@ -211,7 +211,7 @@ map<string, double> atof_HitProcess::integrateDgt(MHit* aHit, int hitn) {
   return dgtz;
 }
 
-vector<identifier> atof_HitProcess::processID(vector<identifier> id, G4Step* aStep, detector Detector) {
+vector<identifier> atof_HitProcess::processID(vector<identifier> id, G4Step* aStep, const detector& Detector) {
   
   vector<identifier> yid = id;
   

@@ -23,6 +23,8 @@
 #include "sensitiveDetector.h"
 #include "gemcOptions.h"
 #include "MPrimaryGeneratorAction.h"
+#include "MTrackingAction.h"
+#include <unordered_map>
 
 
 /// \class BGParts
@@ -86,11 +88,11 @@ public:
     G4ThreeVector mv;
 };
 
-vector<int> vector_mtids(map<int, TInfos> tinfos, vector<int> tids);
+vector<int> vector_mtids(const map<int, TInfos>& tinfos, const vector<int>& tids);
 
-vector<int> vector_mpids(map<int, TInfos> tinfos, vector<int> tids);
+vector<int> vector_mpids(const map<int, TInfos>& tinfos, const vector<int>& tids);
 
-vector <G4ThreeVector> vector_mvert(map<int, TInfos> tinfos, vector<int> tids);
+vector <G4ThreeVector> vector_mvert(const map<int, TInfos>& tinfos, const vector<int>& tids);
 
 vector<int> vector_zint(int size);  ///< provides a vector of 0
 vector <G4ThreeVector> vector_zthre(int size);  ///< provides a vector of (0,0,0)
@@ -206,6 +208,13 @@ public:
     void SetEvtNumber(int N) { evtN = N; }                 ///< Sets Event Number
 
     runWeights rw;
+    MTrackingAction *trkAction = nullptr;
+    bool hasCatch = false;
+    unordered_map<string, HitProcess*> cachedHitProcesses;
+    unordered_map<string, int> cachedHitProcessRunNo;
+    outputFactory *cachedOutputFactory = nullptr;
+    string cachedOutputType;
+    vector<int> origTidCache;
 
 };
 

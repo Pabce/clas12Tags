@@ -121,6 +121,7 @@ void clas12BinField::loadFieldMap(gclas12BinaryMappedField* b12map, double v) {
 	b12map->torusPtr->shiftX  = torusOrigin[0]/cm;
 	b12map->torusPtr->shiftY  = torusOrigin[1]/cm;
 	b12map->torusPtr->shiftZ  = torusOrigin[2]/cm;
+	b12map->prepareFastCache();
 		
 
 	cout << endl << "  ####  Binary Field Maps for " << b12map->identifier << " loading complete." << endl << endl;

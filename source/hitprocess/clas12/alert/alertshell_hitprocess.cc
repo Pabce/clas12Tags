@@ -159,7 +159,7 @@ map<string, double> alertshell_HitProcess::integrateDgt(MHit* aHit, int hitn) {
 
 
 // this method is to locate the hit event, it returns a hitted wire or paddle; this is also the one that needs to be implemented at first.
-vector<identifier> alertshell_HitProcess::processID(vector<identifier> id, G4Step* aStep, detector Detector) {
+vector<identifier> alertshell_HitProcess::processID(vector<identifier> id, G4Step* aStep, const detector& Detector) {
 	
 	//id[id.size()-1].id_sharing = 1;
 	//return id;

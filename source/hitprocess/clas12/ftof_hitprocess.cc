@@ -455,7 +455,7 @@ map<string, double> ftof_HitProcess::integrateDgt(MHit* aHit, int hitn) {
 
 
 
-vector<identifier> ftof_HitProcess::processID(vector<identifier> id, G4Step* aStep, detector Detector) {
+vector<identifier> ftof_HitProcess::processID(vector<identifier> id, G4Step* aStep, const detector& Detector) {
 	
 	vector<identifier> yid = id;
 	yid[0].id_sharing = 1; // sector

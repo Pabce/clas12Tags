@@ -128,7 +128,7 @@ map<string, double> muvt_HitProcess::integrateDgt(MHit *aHit, int hitn)
   return dgtz;
 }
 
-vector<identifier> muvt_HitProcess::processID(vector<identifier> id, G4Step *aStep, detector Detector)
+vector<identifier> muvt_HitProcess::processID(vector<identifier> id, G4Step *aStep, const detector& Detector)
 {
 
   if (muvtC.runNo == -1)

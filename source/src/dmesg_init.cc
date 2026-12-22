@@ -45,8 +45,9 @@ vector<string> init_dmesg(goptions gemcOpt)
 	tra_verb.append(track_verb);
 	commands.push_back(tra_verb);
 	
-	// keep trajectories in the container if mother infos are required
-	if(SAVE_ALL_MOTHERS)
+	// keep trajectories in the container only when GUI visualization is enabled;
+	// in batch mode MTrackingAction records compact track metadata without G4TrajectoryPoint bloat.
+	if(SAVE_ALL_MOTHERS && gemcOpt.optMap["USE_GUI"].arg > 0)
 		commands.push_back("/tracking/storeTrajectory 2");
 	else
 		commands.push_back("/tracking/storeTrajectory 0");

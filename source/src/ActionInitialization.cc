@@ -1,7 +1,3 @@
-/// \file ActionInitialization.cc
-/// \brief Implementation of the ActionInitialization class
-
-// gemc
 #include "ActionInitialization.h"
 
 ActionInitialization::ActionInitialization(goptions* go, map<string, double> *gPars) : G4VUserActionInitialization()
@@ -9,23 +5,21 @@ ActionInitialization::ActionInitialization(goptions* go, map<string, double> *gP
 	genAction = new MPrimaryGeneratorAction(go);
 	evtAction = new MEventAction(*go, *gPars);
 	stpAction = new MSteppingAction(*go);
+	trkAction = new MTrackingAction(*go);
+	evtAction->trkAction = trkAction;
 }
-
 
 ActionInitialization::~ActionInitialization()
 {}
 
-
 void ActionInitialization::BuildForMaster() const
 {
-	// SetUserAction(new RunAction);
 }
-
 
 void ActionInitialization::Build() const
 {
 	SetUserAction(genAction);
 	SetUserAction(evtAction);
 	SetUserAction(stpAction);
+	SetUserAction(trkAction);
 }
-

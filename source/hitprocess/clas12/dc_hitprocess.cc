@@ -410,7 +410,7 @@ map<string, double> dc_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 }
 
 // routine to determine the wire number based on the hit position
-vector<identifier>  dc_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  dc_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	vector<identifier> yid = id;
 	

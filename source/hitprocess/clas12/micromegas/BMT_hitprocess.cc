@@ -185,7 +185,7 @@ map<string, double>  BMT_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 
 
 
-vector<identifier>  BMT_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  BMT_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	vector<identifier> yid = id;
 	class bmt_strip bmts;

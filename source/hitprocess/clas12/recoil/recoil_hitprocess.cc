@@ -124,7 +124,7 @@ map<string, double>recoil_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 	
 }
 
-vector<identifier> recoil_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier> recoil_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	
 	//recoilConstants recoilC;

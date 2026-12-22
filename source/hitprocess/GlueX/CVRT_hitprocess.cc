@@ -13,7 +13,7 @@ map<string, double> CVRT_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 	return dgtz;
 }
 
-vector<identifier>  CVRT_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier>  CVRT_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	return id;
 }

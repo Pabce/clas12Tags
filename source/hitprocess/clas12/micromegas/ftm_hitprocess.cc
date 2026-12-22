@@ -70,7 +70,7 @@ map<string, double> ftm_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 
 
 
-vector<identifier> ftm_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier> ftm_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	double x, y, z;
 	G4ThreeVector  xyz = aStep->GetPostStepPoint()->GetPosition(); //< Global Coordinates of interaction

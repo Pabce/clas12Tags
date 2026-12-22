@@ -133,7 +133,7 @@ map<string, double> bst_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 
 
 
-vector<identifier> bst_HitProcess :: processID(vector<identifier> id, G4Step* aStep, detector Detector)
+vector<identifier> bst_HitProcess :: processID(vector<identifier> id, G4Step* aStep, const detector& Detector)
 {
 	// yid is the current strip identifier.
 	// it has 5 dimensions:

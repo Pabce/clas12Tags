@@ -7,6 +7,7 @@
 // gemc headers
 #include "MEventAction.h"
 #include "Hit.h"
+#include "warp_profiler.h"
 
 // mlibrary
 #include "frequencySyncSignal.h"
@@ -55,27 +56,33 @@ vector<G4ThreeVector> vector_zthre(int size) {
 	return zthre;
 }
 
-vector<int> vector_mtids(map<int, TInfos> tinfos, vector<int> tids) {
+vector<int> vector_mtids(const map<int, TInfos>& tinfos, const vector<int>& tids) {
 	vector<int> mtids;
-	for (unsigned int t = 0; t < tids.size(); t++)
-		mtids.push_back(tinfos[tids[t]].mtid);
-
+	mtids.reserve(tids.size());
+	for (unsigned int t = 0; t < tids.size(); t++) {
+		auto it = tinfos.find(tids[t]);
+		mtids.push_back(it != tinfos.end() ? it->second.mtid : 0);
+	}
 	return mtids;
 }
 
-vector<int> vector_mpids(map<int, TInfos> tinfos, vector<int> tids) {
+vector<int> vector_mpids(const map<int, TInfos>& tinfos, const vector<int>& tids) {
 	vector<int> mpids;
-	for (unsigned int t = 0; t < tids.size(); t++)
-		mpids.push_back(tinfos[tids[t]].mpid);
-
+	mpids.reserve(tids.size());
+	for (unsigned int t = 0; t < tids.size(); t++) {
+		auto it = tinfos.find(tids[t]);
+		mpids.push_back(it != tinfos.end() ? it->second.mpid : 0);
+	}
 	return mpids;
 }
 
-vector<G4ThreeVector> vector_mvert(map<int, TInfos> tinfos, vector<int> tids) {
+vector<G4ThreeVector> vector_mvert(const map<int, TInfos>& tinfos, const vector<int>& tids) {
 	vector<G4ThreeVector> mvert;
-	for (unsigned int t = 0; t < tids.size(); t++)
-		mvert.push_back(tinfos[tids[t]].mv);
-
+	mvert.reserve(tids.size());
+	for (unsigned int t = 0; t < tids.size(); t++) {
+		auto it = tinfos.find(tids[t]);
+		mvert.push_back(it != tinfos.end() ? it->second.mv : G4ThreeVector(0,0,0));
+	}
 	return mvert;
 }
 
@@ -85,6 +92,7 @@ MEventAction::MEventAction(goptions opts, map<string, double> gpars) {
 	Modulo             = (int)gemcOpt.optMap["PRINT_EVENT"].arg;
 	VERB               = gemcOpt.optMap["EVENT_VERBOSITY"].arg;
 	catch_v            = gemcOpt.optMap["CATCH"].args;
+	hasCatch           = (!catch_v.empty() && catch_v != "none" && catch_v != "no");
 	SAVE_ALL_MOTHERS   = (int)gemcOpt.optMap["SAVE_ALL_MOTHERS"].arg;
 	SAVE_ALL_ANCESTORS = (int)gemcOpt.optMap["SAVE_ALL_ANCESTORS"].arg;
 	gPars              = gpars;
@@ -183,6 +191,9 @@ MEventAction::MEventAction(goptions opts, map<string, double> gpars) {
 MEventAction::~MEventAction() {
 	if (SAVE_ALL_MOTHERS > 1)
 		lundOutput->close();
+	for (auto& kv : cachedHitProcesses) delete kv.second;
+	cachedHitProcesses.clear();
+	if (cachedOutputFactory) { delete cachedOutputFactory; cachedOutputFactory = nullptr; }
 }
 
 void MEventAction::BeginOfEventAction(const G4Event* evt) {
@@ -201,6 +212,7 @@ void MEventAction::BeginOfEventAction(const G4Event* evt) {
 
 	rw.getRunNumber(evtN);
 	bgMap.clear();
+	if (trkAction) trkAction->Clear();
 
 	static int lastEvtN = -1;
 	if (evtN > lastEvtN && evtN % Modulo == 0) {
@@ -242,6 +254,17 @@ void MEventAction::BeginOfEventAction(const G4Event* evt) {
 }
 
 void MEventAction::EndOfEventAction(const G4Event* evt) {
+	auto& wp = WarpProfiler::instance();
+	uint64_t _eoe_t0 = __builtin_expect(wp.enabled, 0) ? WarpProfiler::now_ns() : 0;
+	if (__builtin_expect(wp.enabled, 0)) {
+		wp.n_events++;
+		if (auto* tc = evt->GetTrajectoryContainer()) {
+			wp.total_trajectories += tc->size();
+			for (size_t i = 0; i < tc->size(); ++i) {
+				if (auto* tr = (*tc)[i]) wp.total_traj_points += tr->GetPointEntries();
+			}
+		}
+	}
 	if ((gen_action->isFileOpen() == false) ||
 		(gen_action->doneRerun() == true))
 		return;
@@ -318,138 +341,114 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 		cout << hd_msg << " EndOfEventAction for event number " << evtN << ",  Run Number: " << rw.runNo << endl;
 	}
 
-	// building the tracks set database with all the tracks in all the hits
-	// if SAVE_ALL_MOTHERS is set
+	// Warp fast-path: use compact flat MTrackingAction table (O(1) lookup, ZERO G4TrajectoryPoint bloat!)
+	const bool useFastTrackTable = (SAVE_ALL_MOTHERS && trkAction && trkAction->Enabled() && trkAction->MaxTrackID() > 0);
 	set<int> track_db;
-	if (SAVE_ALL_MOTHERS) {
-		for (map<string, sensitiveDetector*>::iterator it = SeDe_Map.begin(); it != SeDe_Map.end(); it++) {
-			MHC = it->second->GetMHitCollection();
-			if (MHC) {
-				for (int h = 0; h < MHC->GetSize(); h++) {
-					vector<int> tids = (*MHC)[h]->GetTIds();
+	map<int, TInfos> tinfos;
+	set<int>::iterator it;
+	G4TrajectoryContainer* trajectoryContainer = nullptr;
+	set<int> track_db2;
 
-					for (unsigned int t = 0; t < tids.size(); t++) {
-						if ((*MHC)[h]->isBackgroundHit == 0)
-							track_db.insert(tids[t]);
+	if (useFastTrackTable) {
+		const auto& tracks = trkAction->Tracks();
+		const int maxTid = trkAction->MaxTrackID();
+		if ((int)origTidCache.size() <= maxTid) origTidCache.resize(maxTid + 1, 0);
+		for (int tid = 1; tid <= maxTid; ++tid) {
+			if (!tracks[tid].valid) { origTidCache[tid] = 0; continue; }
+			int p = tracks[tid].mtid;
+			if (p == 0) origTidCache[tid] = tid;
+			else if (p > 0 && p < tid && origTidCache[p] > 0) origTidCache[tid] = origTidCache[p];
+			else {
+				int cur = tid;
+				int guard = 0;
+				while (cur > 0 && cur <= maxTid && tracks[cur].valid && tracks[cur].mtid != 0 && guard++ < 10000) {
+					cur = tracks[cur].mtid;
+				}
+				origTidCache[tid] = cur;
+			}
+		}
+		if (SAVE_ALL_MOTHERS > 1 || SAVE_ALL_ANCESTORS) {
+			for (auto itSD = SeDe_Map.begin(); itSD != SeDe_Map.end(); ++itSD) {
+				MHC = itSD->second->GetMHitCollection();
+				if (!MHC) continue;
+				for (size_t h = 0; h < MHC->GetSize(); ++h) {
+					const auto& tids = (*MHC)[h]->GetTIdsRef();
+					if (SAVE_ALL_ANCESTORS) {
+						for (int tid : tids) if ((*MHC)[h]->isBackgroundHit == 0) track_db2.insert(tid);
 					}
-
 					if (SAVE_ALL_MOTHERS > 1) {
-						vector<int> pids = (*MHC)[h]->GetPIDs();
-						// getting the position of the hit, not vertex of track
-						vector<G4ThreeVector> vtxs = (*MHC)[h]->GetPos();
-						vector<G4ThreeVector> mmts = (*MHC)[h]->GetMoms();
-						vector<double>        tims = (*MHC)[h]->GetTime();
-						// only put the first step of a particular track
-						// (don't fill if track exist already)
-						for (unsigned int t = 0; t < tids.size(); t++)
+						const auto& pids = (*MHC)[h]->GetPIDsRef();
+						const auto& vtxs = (*MHC)[h]->GetPosRef();
+						const auto& mmts = (*MHC)[h]->GetMomsRef();
+						const auto& tims = (*MHC)[h]->GetTimeRef();
+						for (size_t t = 0; t < tids.size(); ++t)
 							if (bgMap.find(tids[t]) == bgMap.end())
 								bgMap[tids[t]] = BGParts(pids[t], tims[t], vtxs[t], mmts[t]);
 					}
 				}
 			}
+			if (SAVE_ALL_MOTHERS > 2) {
+				vector<int> bgtIDs;
+				for (auto& kv : bgMap) bgtIDs.push_back(kv.first);
+				for (int daughter : bgtIDs) {
+					int momCheck = (daughter > 0 && daughter <= maxTid && tracks[daughter].valid) ? tracks[daughter].mtid : 0;
+					while (momCheck > 0 && momCheck <= maxTid && tracks[momCheck].valid) {
+						if (bgMap.find(momCheck) != bgMap.end()) { bgMap.erase(daughter); break; }
+						momCheck = tracks[momCheck].mtid;
+					}
+				}
+			}
 		}
-	}
-
-	// now filling the map of tinfos with tracks infos from the track_db database
-	// this won't get the mother particle infos except for their track ID
-	map<int, TInfos>   tinfos;
-	set<int>::iterator it;
-
-	// the container is full only if /tracking/storeTrajectory 2
-	G4TrajectoryContainer* trajectoryContainer = nullptr;
-
-	set<int> track_db2 = track_db;
-	if (SAVE_ALL_MOTHERS) {
+	} else if (SAVE_ALL_MOTHERS) {
+		for (map<string, sensitiveDetector*>::iterator itSD = SeDe_Map.begin(); itSD != SeDe_Map.end(); itSD++) {
+			MHC = itSD->second->GetMHitCollection();
+			if (MHC) {
+				for (size_t h = 0; h < MHC->GetSize(); h++) {
+					const auto& tids = (*MHC)[h]->GetTIdsRef();
+					for (size_t t = 0; t < tids.size(); t++)
+						if ((*MHC)[h]->isBackgroundHit == 0) track_db.insert(tids[t]);
+				}
+			}
+		}
+		track_db2 = track_db;
 		trajectoryContainer = evt->GetTrajectoryContainer();
 		momDaughter.clear();
-
-		if (VERB > 3) {
-			cout << " >> Total number of tracks " << trajectoryContainer->size() << endl;
-		}
-
-		while (trajectoryContainer && track_db.size()) {
-			// looping over all tracks
-			for (unsigned int i = 0; i < trajectoryContainer->size(); i++) {
-				// cout << " index track " << i << endl;
-				G4Trajectory* trj = (G4Trajectory*)(*(evt->GetTrajectoryContainer()))[i];
-				int           tid = trj->GetTrackID();
-
-				// adding track in mom daughter relationship
-				// for all tracks
-				if (momDaughter.find(tid) == momDaughter.end())
-					momDaughter[tid] = trj->GetParentID();
-
-				// is this track involved in a hit?
-				// if yes, add it to the track map db
-				it = track_db.find(tid);
-				if (it != track_db.end()) {
-					int mtid    = trj->GetParentID();
-					tinfos[tid] = TInfos(mtid);
-					// cout << " At map level: " << tid << " " <<mtid << " " << pid << "   charge: " << q << endl;
-					// remove the track from the database so we don't have to loop over it next time
-					track_db.erase(it);
-				}
+		if (trajectoryContainer) {
+			unordered_map<int, G4Trajectory*> trajById;
+			trajById.reserve(trajectoryContainer->size());
+			for (size_t i = 0; i < trajectoryContainer->size(); ++i) {
+				auto* trj = (G4Trajectory*)(*trajectoryContainer)[i];
+				int tid = trj->GetTrackID();
+				trajById[tid] = trj;
+				momDaughter[tid] = trj->GetParentID();
 			}
-		}
-
-		// building the hierarchy map
-		// for all secondary tracks
-		for (map<int, int>::iterator itm = momDaughter.begin(); itm != momDaughter.end(); itm++) {
-			int ancestor = itm->first;
-			if (momDaughter[ancestor] == 0)
-				hierarchy[itm->first] = itm->first;
-
-			while (momDaughter[ancestor] != 0) {
-				hierarchy[itm->first] = momDaughter[ancestor];
-				ancestor              = momDaughter[ancestor];
-			}
-		}
-
-		// now accessing the mother particle infos
-		for (map<int, TInfos>::iterator itm = tinfos.begin(); itm != tinfos.end(); itm++) {
-			int mtid = (*itm).second.mtid;
-			// looking for mtid infos in the trajectoryContainer
-			for (unsigned int i = 0; i < trajectoryContainer->size() && mtid != 0; i++) {
-				G4Trajectory* trj = (G4Trajectory*)(*(evt->GetTrajectoryContainer()))[i];
-				int           tid = trj->GetTrackID();
-				if (tid == mtid) {
-					tinfos[(*itm).first].mpid = trj->GetPDGEncoding();
-					tinfos[(*itm).first].mv   = trj->GetPoint(0)->GetPosition();
-				}
-			}
-		}
-
-		// removing daughter tracks if mother also gave hits
-		if (SAVE_ALL_MOTHERS > 2) {
-			vector<int> bgtIDs;
-			for (map<int, BGParts>::iterator it = bgMap.begin(); it != bgMap.end(); it++)
-				bgtIDs.push_back(it->first);
-
-			for (unsigned i = 0; i < bgtIDs.size(); i++) {
-				int daughter = bgtIDs[i];
-				int momCheck = 0;
-				if (momDaughter.find(daughter) != momDaughter.end()) {
-					momCheck = momDaughter[daughter];
-				}
-
-				while (momCheck != 0) {
-					// mom has a hit
-					if (bgMap.find(momCheck) != bgMap.end()) {
-						// so if daughter is found, delete it
-						// daughter may already be deleted before
-						if (bgMap.find(daughter) != bgMap.end())
-							bgMap.erase(bgMap.find(daughter));
+			for (int tid : track_db) {
+				auto itT = trajById.find(tid);
+				if (itT != trajById.end()) {
+					int mtid = itT->second->GetParentID();
+					TInfos ti(mtid);
+					if (mtid != 0) {
+						auto itM = trajById.find(mtid);
+						if (itM != trajById.end()) {
+							ti.mpid = itM->second->GetPDGEncoding();
+							ti.mv   = itM->second->GetPoint(0)->GetPosition();
+						}
 					}
-					// going up one generation
-					if (momDaughter.find(momCheck) != momDaughter.end())
-						momCheck = momDaughter[momCheck];
-					else
-						momCheck = 0;
+					tinfos[tid] = ti;
+				}
+			}
+			for (auto& kv : momDaughter) {
+				int ancestor = kv.first;
+				if (momDaughter[ancestor] == 0) hierarchy[kv.first] = kv.first;
+				while (momDaughter[ancestor] != 0) {
+					hierarchy[kv.first] = momDaughter[ancestor];
+					ancestor = momDaughter[ancestor];
 				}
 			}
 		}
 	}
 
+	if (__builtin_expect(wp.enabled, 0)) wp.mothers_ns += (WarpProfiler::now_ns() - _eoe_t0);
 
 	// Making sure the output routine exists in the ProcessOutput map
 	// If no output selected, or HitProcess not found, end current event
@@ -613,13 +612,20 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 		if (nhits) {
 			string hitType = it->first;
 
-			HitProcess* hitProcessRoutine = getHitProcess(hitProcessMap, hitType);
-			if (!hitProcessRoutine)
-				return;
-
-			if (fastMCMode == 0 || fastMCMode > 9) {
-				hitProcessRoutine->init(hitType, gemcOpt, gPars);
+			HitProcess* hitProcessRoutine = nullptr;
+			auto itHP = cachedHitProcesses.find(hitType);
+			if (itHP != cachedHitProcesses.end()) {
+				hitProcessRoutine = itHP->second;
+			} else {
+				hitProcessRoutine = getHitProcess(hitProcessMap, hitType);
+				if (!hitProcessRoutine) return;
+				if (fastMCMode == 0 || fastMCMode > 9) {
+					hitProcessRoutine->init(hitType, gemcOpt, gPars);
+				}
+				cachedHitProcesses[hitType] = hitProcessRoutine;
+				cachedHitProcessRunNo[hitType] = -999999;
 			}
+			hitProcessRoutine->writeHit = true;
 
 			// geant4 integrated digitized information
 			// by default they are all ENABLED
@@ -644,49 +650,64 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 			for (int h = 0; h < nhits; h++) {
 				MHit* aHit = (*MHC)[h];
 
-				// mother particle infos
+				// mother particle infos (O(1) flat table lookup!)
 				if (SAVE_ALL_MOTHERS) {
-					// setting track infos before processing the hit
-					vector<int> tids  = aHit->GetTIds();
-					vector<int> otids = vector_otids(tids);
-					aHit->SetmTrackIds(vector_mtids(tinfos, tids));
-					aHit->SetoTrackIds(otids);
-					aHit->SetmPIDs(vector_mpids(tinfos, tids));
-					aHit->SetmVerts(vector_mvert(tinfos, tids));
-
-					// for every particle initializing a vector
-					// the index is the primary particle index
-					// the int will increase for each step
-					// if the int > 0
-					// then we count it as ONE hit by the track
-					vector<int> hitByPrimary;
-					for (unsigned pi = 0; pi < MPrimaries.size(); pi++) {
-						hitByPrimary.push_back(0);
+					const auto& tids = aHit->GetTIdsRef();
+					const size_t nsteps = tids.size();
+					vector<int> otids(nsteps, 0);
+					if (useFastTrackTable) {
+						const auto& tracks = trkAction->Tracks();
+						const int maxTid = trkAction->MaxTrackID();
+						vector<int> mtids(nsteps, 0);
+						vector<int> mpids(nsteps, 0);
+						vector<G4ThreeVector> mverts(nsteps, G4ThreeVector(0, 0, 0));
+						for (size_t s = 0; s < nsteps; ++s) {
+							int tid = tids[s];
+							if (tid > 0 && tid <= maxTid && tracks[tid].valid) {
+								otids[s] = origTidCache[tid];
+								int mtid = tracks[tid].mtid;
+								mtids[s] = mtid;
+								if (mtid > 0 && mtid <= maxTid && tracks[mtid].valid) {
+									mpids[s] = tracks[mtid].pid;
+									mverts[s] = tracks[mtid].vtx;
+								}
+							}
+						}
+						aHit->SetmTrackIds(std::move(mtids));
+						aHit->SetoTrackIds(otids);
+						aHit->SetmPIDs(std::move(mpids));
+						aHit->SetmVerts(std::move(mverts));
+					} else {
+						otids = vector_otids(tids);
+						aHit->SetmTrackIds(vector_mtids(tinfos, tids));
+						aHit->SetoTrackIds(otids);
+						aHit->SetmPIDs(vector_mpids(tinfos, tids));
+						aHit->SetmVerts(vector_mvert(tinfos, tids));
 					}
 
-					// all these vector have the same length.
-					for (unsigned pi = 0; pi < MPrimaries.size(); pi++) {
-						vector<double> edeps            = aHit->GetEdep();
-						vector<double> times            = aHit->GetTime();
-						MPrimaries[pi].pSum.back().nphe = aHit->GetTIds().size();
+					const auto& edeps = aHit->GetEdepRef();
+					const auto& times = aHit->GetTimeRef();
+					const size_t nPrim = MPrimaries.size();
+					for (size_t pi = 0; pi < nPrim; pi++) {
+						auto& ps = MPrimaries[pi].pSum.back();
+						ps.nphe = (int)nsteps;
 						if (fastMCMode > 0) {
 							MPrimaries[pi].fastMC.back().pOrig  = aHit->GetMom();
 							MPrimaries[pi].fastMC.back().pSmear = hitProcessRoutine->psmear(aHit->GetMom());
 						}
-						for (unsigned ss = 0; ss < edeps.size(); ss++) {
-							if (otids[ss] == (int)pi + 1) {
-								MPrimaries[pi].pSum.back().etot += edeps[ss];
-								hitByPrimary[pi]++;
-								// getting fastest time - should we put threshold here?
-								if (MPrimaries[pi].pSum.back().t < 0 || MPrimaries[pi].pSum.back().t > times[ss])
-									MPrimaries[pi].pSum.back().t = times[ss];
+						int hbp = 0;
+						const int targetOtid = (int)pi + 1;
+						for (size_t ss = 0; ss < edeps.size(); ss++) {
+							if (otids[ss] == targetOtid) {
+								ps.etot += edeps[ss];
+								hbp++;
+								if (ps.t < 0 || ps.t > times[ss])
+									ps.t = times[ss];
 							}
 						}
-
-						if (hitByPrimary[pi]) MPrimaries[pi].pSum.back().stat++;
-
-						if (MPrimaries[pi].pSum.back().etot > 0 || MPrimaries[pi].pSum.back().nphe > 0)
-							MPrimaries[pi].pSum.back().dname = hitType;
+						if (hbp) ps.stat++;
+						if (ps.etot > 0 || ps.nphe > 0)
+							ps.dname = hitType;
 					}
 				}
 				else {
@@ -702,7 +723,10 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 			}
 
 			if (WRITE_INTDGT.find(hitType) == string::npos && (fastMCMode == 0 || fastMCMode > 9)) {
-				hitProcessRoutine->initWithRunNumber(rw.runNo);
+				if (cachedHitProcessRunNo[hitType] != rw.runNo) {
+					hitProcessRoutine->initWithRunNumber(rw.runNo);
+					cachedHitProcessRunNo[hitType] = rw.runNo;
+				}
 
 				for (int h = 0; h < nhits; h++) {
 					hitOutput thisHitOutput;
@@ -725,8 +749,7 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 						hit_skipped_for_detector[it->first].push_back(h);
 					}
 
-					string vname = aHit->GetId()[aHit->GetId().size() - 1].name;
-					if (VERB > 6 || vname.find(catch_v) != string::npos) {
+					if (__builtin_expect(VERB > 6 || (hasCatch && aHit->GetIdRef().back().name.find(catch_v) != string::npos), 0)) {
 						cout << hd_msg << " Hit " << h + 1 << " --  total number of steps this hit: " << aHit->GetPos().
 							size() << endl;
 						cout << aHit->GetId();
@@ -744,7 +767,7 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 					size() << " hits" << endl;
 			}
 
-			delete hitProcessRoutine;
+			// hitProcessRoutine cached across events
 		}
 	}
 
@@ -774,11 +797,19 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 		if (nhits) {
 			string hitType = it->first;
 
-			vector<int> hitsToSkip = hit_skipped_for_detector[it->first];
+			const vector<int>& hitsToSkip = hit_skipped_for_detector[it->first];
+			vector<uint8_t> isSkipped(nhits, 0);
+			for (int idx : hitsToSkip) if (idx >= 0 && idx < nhits) isSkipped[idx] = 1;
 
-			HitProcess* hitProcessRoutine = getHitProcess(hitProcessMap, hitType);
-			if (!hitProcessRoutine)
-				return;
+			HitProcess* hitProcessRoutine = nullptr;
+			auto itHP2 = cachedHitProcesses.find(hitType);
+			if (itHP2 != cachedHitProcesses.end()) {
+				hitProcessRoutine = itHP2->second;
+			} else {
+				hitProcessRoutine = getHitProcess(hitProcessMap, hitType);
+				if (!hitProcessRoutine) return;
+				cachedHitProcesses[hitType] = hitProcessRoutine;
+			}
 
 			// geant4 integrated raw information
 			// by default they are all DISABLED
@@ -817,7 +848,7 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 					allRawOutput.push_back(thisHitOutput);
 				}
 				else {
-					if (find(hitsToSkip.begin(), hitsToSkip.end(), h) == hitsToSkip.end()) {
+					if (!isSkipped[h]) {
 						allRawOutput.push_back(thisHitOutput);
 					}
 					else {
@@ -828,8 +859,7 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 				}
 
 
-				string vname = aHit->GetId()[aHit->GetId().size() - 1].name;
-				if (VERB > 6 || vname.find(catch_v) != string::npos) {
+				if (__builtin_expect(VERB > 6 || (hasCatch && aHit->GetIdRef().back().name.find(catch_v) != string::npos), 0)) {
 					cout << hd_msg << " Hit " << h + 1 << " --  total number of steps this hit: " << aHit->GetPos().
 						size() << endl;
 					cout << aHit->GetId();
@@ -977,7 +1007,7 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 			// 	}
 			// }
 
-			delete hitProcessRoutine;
+			// hitProcessRoutine cached across events
 		}
 	}
 
@@ -991,7 +1021,22 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 	if (SAVE_ALL_ANCESTORS) {
 		vector<ancestorInfo> ainfo;
 		set<int>             storedTraj;
-		for (unsigned int i = 0; i < trajectoryContainer->size(); i++) {
+		if (useFastTrackTable) {
+			const auto& tracks = trkAction->Tracks();
+			const int maxTid = trkAction->MaxTrackID();
+			for (int tid0 : track_db2) {
+				int tid = tid0;
+				while (tid > 0 && tid <= maxTid && tracks[tid].valid && storedTraj.find(tid) == storedTraj.end()) {
+					const auto& tr = tracks[tid];
+					ancestorInfo ai;
+					ai.pid = tr.pid; ai.tid = tid; ai.mtid = tr.mtid;
+					ai.trackE = tr.ke; ai.p = tr.p; ai.vtx = tr.vtx;
+					ainfo.push_back(ai);
+					storedTraj.insert(tid);
+					tid = tr.mtid;
+				}
+			}
+		} else if (trajectoryContainer) for (unsigned int i = 0; i < trajectoryContainer->size(); i++) {
 			G4Trajectory* trj = (G4Trajectory*)(*(evt->GetTrajectoryContainer()))[i];
 			int           tid = trj->GetTrackID();
 			it                = track_db2.find(tid);
@@ -1028,7 +1073,13 @@ void MEventAction::EndOfEventAction(const G4Event* evt) {
 	}
 
 
+	uint64_t _wr_t0 = __builtin_expect(wp.enabled, 0) ? WarpProfiler::now_ns() : 0;
 	processOutputFactory->writeEvent(outContainer);
+	if (__builtin_expect(wp.enabled, 0)) {
+		uint64_t _wr_t1 = WarpProfiler::now_ns();
+		wp.write_event_ns += (_wr_t1 - _wr_t0);
+		wp.end_of_event_ns += (_wr_t1 - _eoe_t0);
+	}
 	delete processOutputFactory;
 
 	// Save RNG; can't use G4RunManager::GetRunManager()->rndmSaveThisEvent()

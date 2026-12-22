@@ -116,8 +116,8 @@ class detector
 		int create_replicas(goptions, G4LogicalVolume*, detector);                       ///< Creates the Replica Volumes 
 		void setSensitivity(G4VSensitiveDetector *SD){LogicV->SetSensitiveDetector(SD);} ///< Assign the sensitive detector to the Logical Volume
 		
-		G4VSolid          *GetSolid()   { return SolidV;}                                ///< Returns G4 Solid pointer
-		G4LogicalVolume   *GetLogical() { return LogicV;}                                ///< Returns Logical Volume pointer
+		G4VSolid          *GetSolid()   const { return SolidV;}                          ///< Returns G4 Solid pointer
+		G4LogicalVolume   *GetLogical() const { return LogicV;}                          ///< Returns Logical Volume pointer
 		G4VPhysicalVolume *GetPhysical(){ return PhysicalV;}                             ///< Returns Physical Volume pointer
 		void SetLogical(G4LogicalVolume *LV){LogicV = LV;}                               ///< Sets Logical Volume pointer
 		void SetPhysical(G4VPhysicalVolume *PV){PhysicalV = PV;}                         ///< Sets Physical Volume pointer

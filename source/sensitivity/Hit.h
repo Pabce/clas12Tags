@@ -66,7 +66,8 @@ private:
 	vector<int>       processID;    ///< Process that originated this step
 	vector<double>         mgnf;    ///< magnetic field
 
-	vector<detector>  Detectors;    ///< Detectors Hit. It might be a vector if multiple detectors have the same identifier
+	const detector*   detPtr = nullptr; ///< Pointer to detector in hallMap (stable for run)
+	vector<detector>  Detectors;    ///< Fallback only if SetDetector(detector) called directly
 
 	vector<identifier> identity;    ///< Identity
 	sensitiveID SID;                ///< Sensitive ID has detector information like  signalThreshold, timeWindow, prodThreshold, maxStep, riseTime, fallTime, mvToMeV
@@ -120,9 +121,18 @@ public:
 	inline vector<identifier> GetId()           { return identity; }
 	inline void SetId(vector<identifier> iden)  { identity = iden; }
 
-	inline void SetDetector(detector det)       {Detectors.push_back(det);}
-	inline vector<detector> GetDetectors()      {return Detectors;}
-	inline detector GetDetector()               {return Detectors[0];}
+	inline void SetDetector(const detector* det) { if (!detPtr) detPtr = det; }
+	inline void SetDetector(const detector& det) { if (!detPtr) { Detectors.push_back(det); detPtr = &Detectors[0]; } }
+	inline vector<detector> GetDetectors()      { if (Detectors.empty() && detPtr) return vector<detector>(1, *detPtr); return Detectors; }
+	inline const detector& GetDetector() const  { return detPtr ? *detPtr : Detectors[0]; }
+	inline const vector<G4ThreeVector>& GetPosRef() const    { return pos; }
+	inline const vector<G4ThreeVector>& GetLPosRef() const   { return Lpos; }
+	inline const vector<G4ThreeVector>& GetMomsRef() const   { return mom; }
+	inline const vector<double>& GetEdepRef() const          { return edep; }
+	inline const vector<double>& GetTimeRef() const          { return time; }
+	inline const vector<int>& GetTIdsRef() const             { return trackID; }
+	inline const vector<int>& GetPIDsRef() const             { return PID; }
+	inline const vector<identifier>& GetIdRef() const        { return identity; }
 
 	inline void SetPID(int pid)                 { PID.push_back(pid); }
 	inline int GetPID()                         { return PID[0]; }
