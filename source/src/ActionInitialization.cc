@@ -6,6 +6,7 @@ ActionInitialization::ActionInitialization(goptions* go, map<string, double> *gP
 	evtAction = new MEventAction(*go, *gPars);
 	stpAction = new MSteppingAction(*go);
 	trkAction = new MTrackingAction(*go);
+	stkAction = new MStackingAction(*go);
 	evtAction->trkAction = trkAction;
 }
 
@@ -22,4 +23,5 @@ void ActionInitialization::Build() const
 	SetUserAction(evtAction);
 	SetUserAction(stpAction);
 	SetUserAction(trkAction);
+	SetUserAction(stkAction);
 }

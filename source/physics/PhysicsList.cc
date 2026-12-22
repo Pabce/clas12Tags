@@ -299,6 +299,7 @@ void PhysicsList::cookPhysics()
 	// EM Physics
 	// see also https://geant4-userdoc.web.cern.ch/UsersGuides/PhysicsListGuide/html/electromagnetic/index.html
 	if(g4EMPhysics) delete  g4EMPhysics;
+	if (const char* wem = std::getenv("WARP_EM_PHYS")) { EMPhys = wem; cout << "  > [WarpPhys] EMPhys overridden via WARP_EM_PHYS=" << EMPhys << endl; }
 	if(EMPhys == "STD")  g4EMPhysics = new G4EmStandardPhysics();
 	else if(EMPhys == "EMV")  g4EMPhysics = new G4EmStandardPhysics_option1();
 	else if(EMPhys == "EMX")  g4EMPhysics = new G4EmStandardPhysics_option2();
@@ -389,6 +390,11 @@ void PhysicsList::cookPhysics()
 		// enable Mie scattering (do not think it is enabled by default)
 		// make this optional?
 		opticalPhysics->Configure(kMieHG, true);
+		if (std::getenv("WARP_STOCK_SCINT") == nullptr) {
+			opticalPhysics->Configure(kScintillation, false);
+			opticalPhysics->Configure(kWLS, false);
+			cout << "  > [WarpOptical] Disabled unused G4Scintillation & G4OpWLS processes" << endl;
+		}
 		
 		// this was deprecated?
 		// Method G4OpticalPhysics::SetWLSTimeProfile is deprecated.

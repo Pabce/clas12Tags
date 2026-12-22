@@ -19,6 +19,10 @@
 
 // cadmesh
 #include "CADMesh.hh"
+#include "warp_stl_loader.h"
+#include "G4FieldManager.hh"
+#include <cmath>
+#include <cstdlib>
 
 // gemc headers
 #include "MDetectorConstruction.h"
@@ -264,7 +268,13 @@ void MDetectorConstruction::isSensitive(detector detect) {
         detect.setSensitivity(SeDe_Map[sensi]);
 
         // Setting Max Acceptable Step for this SD
-        detect.SetUserLimits(new G4UserLimits(SeDe_Map[sensi]->SDID.maxStep, SeDe_Map[sensi]->SDID.maxStep));
+        double maxStepUse = SeDe_Map[sensi]->SDID.maxStep;
+        if (sensi == "dc") {
+            if (const char* dcms = std::getenv("WARP_DC_MAXSTEP_MM")) {
+                maxStepUse = std::atof(dcms) * mm;
+            }
+        }
+        detect.SetUserLimits(new G4UserLimits(maxStepUse, maxStepUse));
     }
 }
 
@@ -272,12 +282,25 @@ void MDetectorConstruction::buildCADDetector(string dname, string filename, int 
     // filename has been already verified to exist?
     if (VERB > 1) { cout << "  > Parsing CAD volume from " << filename << endl; }
 
-    CADMesh *mesh = new CADMesh((char *) filename.c_str());
-    mesh->SetScale(mm);
-    mesh->SetReverse(false);
-
-    // solid
-    G4VSolid *cad_solid = mesh->TessellatedMesh();
+    static uint64_t warpCadFiles = 0, warpCadCached = 0, warpCadTris = 0;
+    bool usedCache = false;
+    string resolvedFile = warp_resolve_cad_path(filename, usedCache);
+    G4VSolid *cad_solid = nullptr;
+    if (std::getenv("WARP_STOCK_CAD") == nullptr) {
+        uint64_t nTris = 0;
+        cad_solid = warp_load_stl_solid(dname, resolvedFile, mm, &nTris);
+        if (cad_solid) {
+            warpCadFiles++;
+            if (usedCache) warpCadCached++;
+            warpCadTris += nTris;
+        }
+    }
+    if (!cad_solid) {
+        CADMesh *mesh = new CADMesh((char *) filename.c_str());
+        mesh->SetScale(mm);
+        mesh->SetReverse(false);
+        cad_solid = mesh->TessellatedMesh();
+    }
 
     // material
     string materialName = trimSpacesFromString((*hallMap)[dname].material);
@@ -397,6 +420,18 @@ void MDetectorConstruction::buildDetector(string name) {
 
                 isSensitive((*hallMap)[kid.name]);  // if sensitive, associate sensitive detector
                 hasMagfield((*hallMap)[kid.name]);  // if it has magnetic field, create or use MFM
+                if (std::getenv("WARP_STOCK_ZEROFIELD") == nullptr && (*hallMap)[kid.name].magfield == "no") {
+                    const string& kn = kid.name;
+                    if (kn.rfind("ec_s", 0) == 0 ||
+                        kn.rfind("pcal_s", 0) == 0 ||
+                        kn.rfind("ftof_p1a_", 0) == 0 ||
+                        kn.rfind("ftof_p1b_", 0) == 0 ||
+                        kn.rfind("ltccS", 0) == 0 ||
+                        kn == "band") {
+                        static G4FieldManager* warpZeroFM = new G4FieldManager();
+                        (*hallMap)[kid.name].GetLogical()->SetFieldManager(warpZeroFM, true);
+                    }
+                }
             }
 
             (*hallMap)[kid.name].scanned = 1;
@@ -597,40 +632,29 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
 
             if (regionDet.system == itr->second->SDID.system) {
 
-                // region name is volume + system
-                string regionName = volumes[i] + "_" + get_info(regionDet.system, "/").back();
-
-
-                map<string, G4Region *>::iterator itrr = SeRe_Map.find(regionName);
-
-                // if not found, add new region. Otherwise it's already there.
+                double productionThreshold = itr->second->SDID.prodThreshold;
+                if (fastmcMode > 0) productionThreshold = 5000;
+                if (productionThreshold < 0.00001) {
+                    productionThreshold = 1;
+                    itr->second->SDID.prodThreshold = productionThreshold;
+                }
+                const bool dedupRegions = (std::getenv("WARP_STOCK_REGIONS") == nullptr);
+                string regionName;
+                if (dedupRegions) {
+                    long long key_um = llround(productionThreshold * 1000.0);
+                    regionName = "warp_reg_" + to_string(key_um) + "um";
+                } else {
+                    regionName = volumes[i] + "_" + get_info(regionDet.system, "/").back();
+                }
+                auto itrr = SeRe_Map.find(regionName);
                 if (itrr == SeRe_Map.end()) {
-                    // Creating G4 Region, assigning Production Cut to it.
-                    // assigning the logical volume to the region (this will apply the region to all daughters)
                     SeRe_Map[regionName] = new G4Region(regionName);
-                    SeRe_Map[regionName]->AddRootLogicalVolume(regionDet.GetLogical());
-
                     SePC_Map[regionName] = new G4ProductionCuts;
-
-                    // protecting against a too low production threshold
-                    double productionThreshold = itr->second->SDID.prodThreshold;
-                    if (fastmcMode > 0) productionThreshold = 5000;
-
-                    if (productionThreshold < 0.00001) {
-                        cout << " !! Warning: production threshold for " << regionName << " is  " << productionThreshold << "mm."
-                             << " That is too low. Overwriting it with 1mm." << endl;
-                        productionThreshold = 1;
-                        itr->second->SDID.prodThreshold = productionThreshold;
-                    }
-
                     SePC_Map[regionName]->SetProductionCut(productionThreshold);
-
-                    if (VERB > 3) {
-                        cout << "  Region " << regionName << " activated for volume " << regionDet.name << " with range: " << itr->second->SDID.prodThreshold
-                             << endl;
-                    }
                     SeRe_Map[regionName]->SetProductionCuts(SePC_Map[regionName]);
-
+                }
+                if (regionDet.GetLogical()) {
+                    SeRe_Map[regionName]->AddRootLogicalVolume(regionDet.GetLogical());
                 }
             }
         }
@@ -664,8 +688,9 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
 
         // production cut is the last element
         double prodCut = getG4Number(volsProdCuts.back());
-
-
+        if (const char* dc = std::getenv("WARP_DEAD_CUT_MM")) {
+            prodCut = std::atof(dc) * mm;
+        }
         SePC_Map[regionName]->SetProductionCut(prodCut);
         SeRe_Map[regionName]->SetProductionCuts(SePC_Map[regionName]);
 

@@ -208,7 +208,8 @@ gemc_sources = Split("""
 	src/MPrimaryGeneratorAction.cc
 	src/ActionInitialization.cc
 	src/MSteppingAction.cc
-	src/MTrackingAction.cc""")
+	src/MTrackingAction.cc
+	src/MStackingAction.cc""")
 
 env.Append(LIBPATH = ['#lib'])
 env.Prepend(LIBS=[

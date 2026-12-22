@@ -21,6 +21,9 @@ using namespace gstring;
 #include "G4SimpleHeum.hh"
 #include "G4SimpleRunge.hh"
 #include "G4NystromRK4.hh"
+#include "G4DormandPrince745.hh"
+#include "G4BogackiShampine45.hh"
+#include <cstdlib>
 #include "G4CachedMagneticField.hh"
 
 // this class serves as a dispatcher for the
@@ -58,25 +61,46 @@ void gfield::create_MFM()
 		MFM->SetDeltaOneStep(0.01 * mm);
 		MFM->SetDeltaIntersection(0.01 * mm);
 	} else if(format == "bc12map") {
-		
 		fFactory->loadFieldMap(bc12map, verbosity);
-		
+		const bool stockStepper = (std::getenv("WARP_STOCK_STEPPER") != nullptr);
+		string useStepper = integration;
+		double useMinStep = minStep;
+		double useDeltaOneStep = 0.01 * mm;
+		double useDeltaIntersect = 0.01 * mm;
+		double useDeltaChord = 0.25 * mm;
+		double minEps = 0.1;
+		double maxEps = 1.0;
+		if (!stockStepper) {
+			useStepper = "G4DormandPrince745";
+			if (const char* e = std::getenv("WARP_STEPPER")) useStepper = e;
+			useMinStep = 0.05 * mm;
+			if (const char* e = std::getenv("WARP_MIN_STEP")) useMinStep = std::atof(e) * mm;
+			useDeltaOneStep = 0.05 * mm;
+			if (const char* e = std::getenv("WARP_DELTA_ONE_STEP")) useDeltaOneStep = std::atof(e) * mm;
+			useDeltaIntersect = 0.02 * mm;
+			if (const char* e = std::getenv("WARP_DELTA_INTERSECT")) useDeltaIntersect = std::atof(e) * mm;
+			useDeltaChord = 0.25 * mm;
+			if (const char* e = std::getenv("WARP_DELTA_CHORD")) useDeltaChord = std::atof(e) * mm;
+			minEps = 1e-4;
+			maxEps = 1e-2;
+			cout << "  > [WarpMagField] Stepper=" << useStepper
+			     << " minStep=" << useMinStep/mm << "mm dOneStep=" << useDeltaOneStep/mm
+			     << "mm dInt=" << useDeltaIntersect/mm << "mm dChord=" << useDeltaChord/mm << "mm" << endl;
+		}
 		G4Mag_UsualEqRhs*       iEquation    = new G4Mag_UsualEqRhs(bc12map);
-		G4MagIntegratorStepper* iStepper     = createStepper(integration, 	iEquation);
-		G4ChordFinder*          iChordFinder = new G4ChordFinder(bc12map, minStep, iStepper);
-		
-		// caching does not seem to help for dipole-y
-		// will it help for other field maps?
-		G4MagneticField *pCachedMagField = new G4CachedMagneticField(bc12map, g4fieldCacheSize);
-		MFM = new G4FieldManager(pCachedMagField, iChordFinder);
-		
-		G4double minEps = 0.1;  //   Minimum & value for smallest steps
-		G4double maxEps = 1.0;  //   Maximum & value for largest steps
-		
+		G4MagIntegratorStepper* iStepper     = createStepper(useStepper, iEquation);
+		G4ChordFinder*          iChordFinder = new G4ChordFinder(bc12map, useMinStep, iStepper);
+		iChordFinder->SetDeltaChord(useDeltaChord);
+		if (stockStepper) {
+			G4MagneticField *pCachedMagField = new G4CachedMagneticField(bc12map, g4fieldCacheSize);
+			MFM = new G4FieldManager(pCachedMagField, iChordFinder);
+		} else {
+			MFM = new G4FieldManager(bc12map, iChordFinder);
+		}
 		MFM->SetMinimumEpsilonStep( minEps );
 		MFM->SetMaximumEpsilonStep( maxEps );
-		MFM->SetDeltaOneStep(0.01 * mm);
-		MFM->SetDeltaIntersection(0.01 * mm);
+		MFM->SetDeltaOneStep(useDeltaOneStep);
+		MFM->SetDeltaIntersection(useDeltaIntersect);
 	}
 	
 }
@@ -140,7 +164,9 @@ G4MagIntegratorStepper *createStepper(string sname, G4Mag_UsualEqRhs* ie)
 	if (sname == "G4HelixImplicitEuler")   return new G4HelixImplicitEuler(ie);
 	if (sname == "G4HelixExplicitEuler")   return new G4HelixExplicitEuler(ie);
 	if (sname == "G4HelixSimpleRunge")	   return new G4HelixSimpleRunge(ie);
-	if (sname == "G4NystromRK4")	         return new G4NystromRK4(ie);
+	if (sname == "G4NystromRK4")          return new G4NystromRK4(ie);
+	if (sname == "G4DormandPrince745")    return new G4DormandPrince745(ie);
+	if (sname == "G4BogackiShampine45")   return new G4BogackiShampine45(ie);
 	
 	// if requested is not found return nullptr
 	cout << "  !!! Error: stepper " << sname << " is not defined " << endl;
