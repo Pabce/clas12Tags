@@ -1,3 +1,4 @@
+import os
 from init_env import init_environment
 
 # adding ccdb as temporary dependency
@@ -5,7 +6,8 @@ from init_env import init_environment
 env = init_environment("qt5 geant4 clhep xercesc ccdb mlibrary cadmesh hipo c12bfields")
 env.Append(CXXFLAGS=['-std=c++17'])
 if env['OPT'] == "1":
-	env.Append(CXXFLAGS=['-O3', '-march=native', '-fno-math-errno'])
+	arch_flag = os.environ.get('WARP_ARCH_FLAGS', '-march=x86-64-v3')
+	env.Append(CXXFLAGS=['-O3', arch_flag, '-fno-math-errno'])
 
 # addressing shortcoming of geant4-config 10.7.4 not returning all libraries
 additional_libs = []
