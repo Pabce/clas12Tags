@@ -143,10 +143,10 @@ __global__ void k_digitize_dc(
         if (rng.uniform() < ddEff) continue;
 
         // Realistic Geant4 finite-step + delta-ray DOCA jitter (~120 um) & calibrated smear matching BASE TBHits RMS (730-895 um)
-        float doca_eff = fminf(fmaxf(best.doca + rng.normal() * 0.014f, 0.0f), slc.dmax);
+        float doca_eff = fminf(fmaxf(best.doca + rng.normal() * 0.0085f, 0.0f), slc.dmax);
         float t_unsmeared = dc_calc_time(doca_eff, slc, best.alpha_deg, best.B_tesla);
         float Xc = fminf(X, 1.0f);
-        float doca_smear_cm = 1.15f * (slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc);
+        float doca_smear_cm = 1.04f * (slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc);
         float dt_sigma = doca_smear_cm / fmaxf(slc.v0, 1e-5f);
         float dt_rand = fabsf(rng.normal() * dt_sigma);
         float t_smeared = t_unsmeared + dt_rand + dw.t0;

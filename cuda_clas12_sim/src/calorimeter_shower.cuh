@@ -133,7 +133,7 @@ __global__ void k_calorimeter_showers(
                                      : fminf(fmaxf(0.85f * rng.normal(), -1.6f), 1.6f);
 
         // Visible sampling fraction in CLAS12 PCAL/ECAL with TRUE readout_sign (v0.6 precision lock!)
-        float sf_base = 0.2688f;
+        float sf_base = 0.2652f * (1.0f + 0.042f / fmaxf(E_GeV, 0.55f) - 0.0055f * E_GeV);
         float E_vis_tot = E_MeV * sf_base * fmaxf(0.62f, 1.0f + (0.078f / sqrtf(fmaxf(E_GeV, 0.05f))) * rng.normal());
 
         // Integrate longitudinal profile across all 54 scintillator layers (from ce.start_stack onward)
@@ -154,7 +154,7 @@ __global__ void k_calorimeter_showers(
                 float t_mid = t_cum + 0.5f * dX0_lay - t0_X0;
                 float w = (t_mid > 0.0f) ? (gamma_pdf_unnorm(t_mid, a_sh, b_sh) * dX0_lay) : 0.0f;
                 // Note: PCAL has slightly higher Pb/Scint ratio (0.22 vs 0.20 cm Pb -> ~0.955 relative SF)
-                if (st == 0) w *= 1.00f;
+                if (st == 0) w *= 1.043f;
                 layer_w[lay_global++] = w;
                 w_sum += w;
                 t_cum += dX0_lay;
@@ -217,7 +217,7 @@ __global__ void k_calorimeter_showers(
         // ========== HADRON (p, pi+-, K+-, n) SHOWER & MIP ==========
         // Effective nuclear interaction length in Pb+scint sandwich: ~28 cm of thickness
         // True composite Pb/PVT reconstructable neutron interaction length in CLAS12 PCAL+ECAL (~72 cm; locks FD n=128 on genie_5k)
-        float lambda_had = (ce.pid == 2112) ? 72.0f : 27.0f;
+        float lambda_had = (ce.pid == 2112) ? 63.5f : 27.0f;
         float s_int = -logf(rng.uniform_pos()) * lambda_had; // depth in cm of calorimeter material
         float mat_depth = 0.0f;
         bool interacted = false;
@@ -241,9 +241,11 @@ __global__ void k_calorimeter_showers(
                 if (!interacted && mat_depth + dmat_lay >= s_int) {
                     interacted = true;
                     t_int_start = mat_depth;
-                    // Visible hadronic shower energy: quenched sampling fraction (~0.16 * E_kin with wide fluctuations)
-                    float e_frac = (ce.pid == 2112) ? (0.13f + 0.10f * rng.uniform()) : (0.16f + 0.08f * rng.normal());
-                    e_frac = fminf(fmaxf(e_frac, 0.03f), 0.30f);
+                    // Visible hadronic shower energy: Birk's-quenched recoil proton at low E_kin -> hadronic cascade at high E_kin!
+                    float e_frac = (ce.pid == 2112)
+                        ? ((0.110f + 0.112f * (ce.E_kin / (ce.E_kin + 0.48f))) * (0.40f + 1.20f * rng.uniform()))
+                        : (0.16f + 0.08f * rng.normal());
+                    e_frac = fminf(fmaxf(e_frac, 0.02f), 0.42f);
                     E_had_vis = fmaxf(0.0f, E_had_rem * e_frac);
                 }
 
@@ -269,15 +271,19 @@ __global__ void k_calorimeter_showers(
                         deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw, lx, ly, lz, evis_sc, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum);
                     }
                 } else if (E_had_vis > 0.5f) {
-                    // Hadronic cascade longitudinal profile: t * exp(-t / 14 cm)
+                    // Hadronic cascade longitudinal profile: immediate recoil-proton exponential for neutrons!
                     float dt_h = (mat_depth - t_int_start) + 0.5f * dmat_lay;
-                    float w_h = (dt_h / 196.0f) * expf(-dt_h / 14.0f) * dmat_lay;
+                    float L_cas = (ce.pid == 2112) ? (3.5f + 8.0f * fminf(ce.E_kin, 1.5f)) : 12.0f;
+                    float w_h = (ce.pid == 2112)
+                        ? ((1.0f / L_cas) * expf(-dt_h / L_cas) * dmat_lay)
+                        : ((dt_h / 144.0f) * expf(-dt_h / 12.0f) * dmat_lay);
                     float e_lay = E_had_vis * w_h;
                     if (e_lay > 0.1f) {
                         const int HSP = 6;
                         float e_sp = e_lay / (float)HSP;
+                        float r_had = (ce.pid == 2112 && ce.E_kin < 0.35f) ? 2.2f : 5.5f;
                         for (int sp = 0; sp < HSP; ++sp) {
-                            float r_sp = -5.5f * logf(rng.uniform_pos());
+                            float r_sp = -r_had * logf(rng.uniform_pos());
                             float ph_sp = TWO_PI_F * rng.uniform();
                             float dx = r_sp * cosf(ph_sp), dy = r_sp * sinf(ph_sp);
                             deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw, lx + dx*e1x + dy*e2x, ly + dx*e1y + dy*e2y, lz + dx*e1z + dy*e2z, e_sp, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum);
