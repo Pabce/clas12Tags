@@ -288,6 +288,7 @@ void PhysicsList::SetCutForProton(double cut)
 #include "G4SynchrotronRadiationInMat.hh"
 
 #include "G4StepLimiter.hh"
+#include "G4FastSimulationPhysics.hh"
 
 
 
@@ -407,6 +408,19 @@ void PhysicsList::cookPhysics()
 
 	if(photoNuclear == "yes") {
 		g4HadronicPhysics.push_back(new GammaNuclearPhysics("GammaNuclearPhysics"));
+	}
+
+	{
+		const char* gf = std::getenv("WARP_GFLASH");
+		const bool gfOn = (std::getenv("WARP_STOCK_GFLASH") == nullptr) && (!gf || std::atoi(gf) > 0);
+		if (gfOn) {
+			G4FastSimulationPhysics* fastSim = new G4FastSimulationPhysics("WarpFastSim");
+			fastSim->ActivateFastSimulation("e-");
+			fastSim->ActivateFastSimulation("e+");
+			fastSim->ActivateFastSimulation("gamma");
+			g4HadronicPhysics.push_back(fastSim);
+			cout << "  > [WarpGFlash] G4FastSimulationPhysics activated for e-, e+, gamma" << endl;
+		}
 	}
 }
 

@@ -26,6 +26,7 @@
 
 // gemc headers
 #include "MDetectorConstruction.h"
+#include "WarpEcalFastSimModel.h"
 
 // mlibrary
 #include "gstring.h"
@@ -271,9 +272,11 @@ void MDetectorConstruction::isSensitive(detector detect) {
         double maxStepUse = SeDe_Map[sensi]->SDID.maxStep;
         const bool wave2eOn = (std::getenv("WARP_STOCK_WAVE2E") == nullptr);
         if (sensi == "dc") {
-            // Keep stock 1.0mm DC maxStep by default (4mm biases dc_hitprocess discrete step DOCA)
+            // Paired with exact analytical point-to-segment DOCA in dc_hitprocess.cc (disable via WARP_STOCK_DC_DOCA=1 or WARP_STOCK_WAVE2E=1)
             if (const char* dcms = std::getenv("WARP_DC_MAXSTEP_MM")) {
                 maxStepUse = std::atof(dcms) * mm;
+            } else if (wave2eOn && std::getenv("WARP_STOCK_DC_DOCA") == nullptr) {
+                maxStepUse = 2.2 * mm;
             }
         } else if (sensi == "ecal") {
             if (const char* ecms = std::getenv("WARP_ECAL_MAXSTEP_MM")) {
@@ -660,8 +663,12 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
                     itr->second->SDID.prodThreshold = productionThreshold;
                 }
                 const bool dedupRegions = (std::getenv("WARP_STOCK_REGIONS") == nullptr);
+                const char* gfEnv = std::getenv("WARP_GFLASH"); const bool gflashOn = (std::getenv("WARP_STOCK_GFLASH") == nullptr) && (!gfEnv || std::atoi(gfEnv) > 0);
                 string regionName;
-                if (dedupRegions) {
+                if (gflashOn && itr->first == "ecal" &&
+                    (volumes[i].rfind("pcal_s", 0) == 0 || volumes[i].rfind("ec_s", 0) == 0)) {
+                    regionName = "warp_ecal_fastsim";
+                } else if (dedupRegions) {
                     long long key_um = llround(productionThreshold * 1000.0);
                     regionName = "warp_reg_" + to_string(key_um) + "um";
                 } else {
@@ -678,6 +685,40 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
                     SeRe_Map[regionName]->AddRootLogicalVolume(regionDet.GetLogical());
                 }
             }
+        }
+    }
+
+    const char* gfEnv2 = std::getenv("WARP_GFLASH");
+    if ((std::getenv("WARP_STOCK_GFLASH") == nullptr) && (!gfEnv2 || std::atoi(gfEnv2) > 0)) {
+        auto itS = SeDe_Map.find("ecal");
+        if (itS != SeDe_Map.end() && itS->second) {
+            if (SeRe_Map.find("warp_ecal_fastsim") == SeRe_Map.end()) {
+                SeRe_Map["warp_ecal_fastsim"] = new G4Region("warp_ecal_fastsim");
+                SePC_Map["warp_ecal_fastsim"] = new G4ProductionCuts;
+                SePC_Map["warp_ecal_fastsim"]->SetProductionCut(5.0 * mm);
+                SeRe_Map["warp_ecal_fastsim"]->SetProductionCuts(SePC_Map["warp_ecal_fastsim"]);
+            }
+            G4Region* gfReg = SeRe_Map["warp_ecal_fastsim"];
+            int nAdded = 0;
+            const char* caloNames[] = {
+                "pcal_s1","pcal_s2","pcal_s3","pcal_s4","pcal_s5","pcal_s6",
+                "ec_s1","ec_s2","ec_s3","ec_s4","ec_s5","ec_s6"
+            };
+            for (const char* cn : caloNames) {
+                detector dv = findDetector(cn);
+                if (dv.name != "notfound" && dv.GetLogical() != nullptr) {
+                    G4LogicalVolume* lv = dv.GetLogical();
+                    if (lv->GetRegion() != gfReg) {
+                        if (lv->GetRegion() && lv->GetRegion() != G4RegionStore::GetInstance()->GetRegion("DefaultRegionForTheWorld", false)) {
+                            lv->GetRegion()->RemoveRootLogicalVolume(lv, false);
+                        }
+                        gfReg->AddRootLogicalVolume(lv);
+                    }
+                    nAdded++;
+                }
+            }
+            cout << "  > [WarpGFlash] Attached warp_ecal_fastsim region to " << nAdded << " calorimeter mothers (pcal_s1..6 + ec_s1..6)" << endl;
+            new WarpEcalFastSimModel("WarpEcalFastSim", gfReg, itS->second);
         }
     }
 

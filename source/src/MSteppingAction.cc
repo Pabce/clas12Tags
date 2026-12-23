@@ -1,3 +1,4 @@
+#include "G4Neutron.hh"
 #include "G4ParticleTypes.hh"
 #include "G4Material.hh"
 #include "G4VSolid.hh"
@@ -49,6 +50,15 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 		eMinusDef     = G4Electron::ElectronDefinition();
 		ePlusDef      = G4Positron::PositronDefinition();
 		gammaDef      = G4Gamma::GammaDefinition();
+		neutronDef    = G4Neutron::NeutronDefinition();
+		nKillEnabled  = (std::getenv("WARP_STOCK_NKILL") == nullptr);
+		neutronEmin   = (std::getenv("WARP_NEUTRON_EMIN_MEV") ? std::atof(std::getenv("WARP_NEUTRON_EMIN_MEV")) : 1.0) * CLHEP::MeV;
+		maxTimeNs     = (std::getenv("WARP_MAX_TIME_NS") ? std::atof(std::getenv("WARP_MAX_TIME_NS")) : 250.0) * CLHEP::ns;
+		for (G4LogicalVolume* lv : *G4LogicalVolumeStore::GetInstance()) {
+			if (!lv) continue;
+			if (lv->GetName() == "root") rootLV = lv;
+			else if (lv->GetName() == "htcc") htccLV = lv;
+		}
 		kryptoniteMat = G4Material::GetMaterial("Kryptonite", false);
 		semiMirrorMat = G4Material::GetMaterial("SemiMirror", false);
 		pbMat         = G4Material::GetMaterial("G4_Pb", false);
@@ -139,7 +149,31 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 
 	const G4ParticleDefinition* def = track->GetDefinition();
 
-	// Wave 2E: kill un-escapable soft EM inside thick passive metal shields
+	// Wave 2G: kill slowed-down thermal neutrons (<10 MeV or t>250ns) and late/curling soft EM
+	if (__builtin_expect(nKillEnabled, 1)) {
+		if (__builtin_expect(def == neutronDef, 0)) {
+			if (ke < neutronEmin || track->GetGlobalTime() > maxTimeNs) {
+				track->SetTrackStatus(fStopAndKill);
+				return;
+			}
+		} else if (def == eMinusDef || def == ePlusDef || def == gammaDef) {
+			if (__builtin_expect(track->GetGlobalTime() > maxTimeNs, 0) ||
+			    __builtin_expect(track->GetCurrentStepNumber() > 150 && ke < 2.0 * CLHEP::MeV, 0)) {
+				track->SetTrackStatus(fStopAndKill);
+				return;
+			}
+			if (def != gammaDef && ke < 0.5 * CLHEP::MeV) {
+				auto* pv = aStep->GetPreStepPoint()->GetPhysicalVolume();
+				auto* lv = pv ? pv->GetLogicalVolume() : nullptr;
+				if (lv == rootLV || lv == htccLV) {
+					track->SetTrackStatus(fStopAndKill);
+					return;
+				}
+			}
+		}
+	}
+
+		// Wave 2E: kill un-escapable soft EM inside thick passive metal shields
 	if (deadKillEnabled) {
 		if ((def == eMinusDef || def == ePlusDef) && ke < deadElecCut) {
 			const G4LogicalVolume* lv = aStep->GetPreStepPoint()->GetPhysicalVolume()->GetLogicalVolume();

@@ -26,6 +26,12 @@ class MSteppingAction : public G4UserSteppingAction
 		mutable const G4ParticleDefinition* eMinusDef  = nullptr;
 		mutable const G4ParticleDefinition* ePlusDef   = nullptr;
 		mutable const G4ParticleDefinition* gammaDef   = nullptr;
+	const G4ParticleDefinition* neutronDef = nullptr;
+	const G4LogicalVolume* rootLV = nullptr;
+	const G4LogicalVolume* htccLV = nullptr;
+	bool nKillEnabled = true;
+	double neutronEmin = 1.0;
+	double maxTimeNs = 250.0;
 		mutable const G4Material* kryptoniteMat = nullptr;
 		mutable const G4Material* semiMirrorMat = nullptr;
 		mutable const G4Material* pbMat = nullptr;

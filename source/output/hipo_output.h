@@ -65,16 +65,16 @@ public:
 	void writeRFSignal(outputContainer*, FrequencySyncSignal, gBank);
 	
 	// write geant4 raw integrated info
-	void writeG4RawIntegrated(outputContainer*, vector<hitOutput>,  string, map<string, gBank>*);
+	void writeG4RawIntegrated(outputContainer*, const vector<hitOutput>&,  string, map<string, gBank>*);
 	
 	// write geant4 digitized integrated info
-	void writeG4DgtIntegrated(outputContainer*, vector<hitOutput>,  string, map<string, gBank>*);
+	void writeG4DgtIntegrated(outputContainer*, const vector<hitOutput>&,  string, map<string, gBank>*);
 	
 	// write geant4 charge / time (as seen by electronic) info
-	void writeChargeTime(outputContainer*, vector<hitOutput>, string, map<string, gBank>*);
+	void writeChargeTime(outputContainer*, const vector<hitOutput>&, string, map<string, gBank>*);
 	
 	// write geant4 true info for every step
-	void writeG4RawAll(outputContainer*, vector<hitOutput>, string, map<string, gBank>*);
+	void writeG4RawAll(outputContainer*, const vector<hitOutput>&, string, map<string, gBank>*);
 	
 	// write fadc mode 1 (full signal shape) - jlab hybrid banks. This uses the translation table to write the crate/slot/channel
 	void writeFADCMode1(outputContainer*, vector<hitOutput>, int);

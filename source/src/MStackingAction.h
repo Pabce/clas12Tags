@@ -16,8 +16,15 @@ public:
 
 private:
     bool killOpticalZ_ = true;
-    double opticalZMax_ = 3000.0; // mm: keeps 100% HTCC (z~500..2500mm), kills LTCC & RICH (z>5500mm)
+    bool htccQePrefilter_ = true;
+    bool killLowENeutron_ = true;
+    double opticalZMax_ = 3000.0; // mm
+    double neutronEminMeV_ = 1.0;
+
+    mutable bool initialized_ = false;
     mutable const G4ParticleDefinition* opticalDef_ = nullptr;
+    mutable const G4ParticleDefinition* neutronDef_ = nullptr;
+    mutable G4MaterialPropertyVector* htccEff_ = nullptr;
 };
 
 #endif

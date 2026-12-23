@@ -33,6 +33,12 @@ public:
 	virtual void Initialize(G4HCofThisEvent*);
 	virtual G4bool ProcessHits(G4Step*, G4TouchableHistory*);
 	virtual void EndOfEvent(G4HCofThisEvent*);
+	void AddFastDeposit(const G4VPhysicalVolume* pv,
+	                    const G4ThreeVector& xyz,
+	                    const G4ThreeVector& Lxyz,
+	                    double edep,
+	                    double ctime,
+	                    const G4Track* trk);
 
 	G4String HCname;
 	map<string, detector>           *hallMap;

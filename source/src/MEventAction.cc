@@ -1208,3 +1208,24 @@ void MEventAction::set_and_show_rf_setup() {
 	cout << "    - RF2 delay from RF1: " << get_number(rfvalue_strings[3]) << " periods" << endl;
 	cout << "    - Offset2: " << get_number(rfvalue_strings[4]) << " ns" << endl;
 }
+
+void MEventAction::preInitAllHitProcesses() {
+    const int runno = rw.getRunNumber(evtN > 0 ? evtN : 1);
+    for (auto& kv : SeDe_Map) {
+        const string& hitType = kv.first;
+        if (cachedHitProcessRunNo[hitType] == runno) continue;
+        HitProcess* hp = nullptr;
+        auto itH = cachedHitProcesses.find(hitType);
+        if (itH != cachedHitProcesses.end()) {
+            hp = itH->second;
+        } else {
+            hp = getHitProcess(hitProcessMap, hitType);
+            cachedHitProcesses.emplace(hitType, hp);
+        }
+        if (hp) {
+            hp->init(hitType, gemcOpt, gPars);
+            hp->initWithRunNumber(runno);
+            cachedHitProcessRunNo[hitType] = runno;
+        }
+    }
+}

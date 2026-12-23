@@ -528,8 +528,8 @@ void hipo_output::prepareEvent(outputContainer *output, map<string, double> *con
 
 }
 
-void hipo_output::writeG4RawIntegrated(outputContainer *output, vector <hitOutput> HO, string hitType, map <string, gBank> *banksMap) {
-    if (HO.size() == 0) return;
+void hipo_output::writeG4RawIntegrated(outputContainer *output, const vector<hitOutput>& HO, string hitType, map <string, gBank> *banksMap) {
+    if (HO.empty()) return;
     int verbosity = int(output->gemcOpt.optMap["BANK_VERBOSITY"].arg);
 
     gBank thisHitBank = getBankFromMap(hitType, banksMap);
@@ -538,84 +538,52 @@ void hipo_output::writeG4RawIntegrated(outputContainer *output, vector <hitOutpu
     // perform initializations if necessary
     initBank(output, thisHitBank, RAWINT_ID);
 
-    // we only need the first hit to get the definitions
-    map<string, double> raws = HO[0].getRaws();
+    const map<string, double>& raws0 = HO[0].getRawsRef();
+    const int detectorID = getDetectorID(hitType);
+    const size_t nHits = HO.size();
 
-    int detectorID = getDetectorID(hitType);
+    // Stamp detectorID once per hit (instead of repeating per variable)
+    for (size_t nh = 0; nh < nHits; ++nh) {
+        trueInfoBank->putByte("detector", lastHipoTrueInfoBankIndex + (int)nh, detectorID);
+    }
 
-    // looping over the loaded banknames (this to make sure we only publish the ones declared
-    // we actually never used this steps and it's actually cumbersome. To be removed in gemc3
     for (auto &bankName: rawBank.orderedNames) {
+        const string& bname = bankName.second;
+        int bankId = rawBank.getVarId(bname);
+        int bankType = rawBank.getVarBankType(bname);
 
-        string bname = bankName.second;
-        int bankId = rawBank.getVarId(bname);       // bankId is num
-        int bankType = rawBank.getVarBankType(bname); // bankType: 1 = raw 2 = dgt
+        if (raws0.find(bname) != raws0.end() && bankId > 0 && bankType == RAWINT_ID) {
+            const string varType = rawBank.getVarType(bname);
+            const string hipoName = getHipoVariableName(bname);
+            const char* hipoNameC = hipoName.c_str();
+            const bool isHitn = (hipoName == "hitn");
+            const bool isInt = (varType == "i");
+            const bool isDbl = (varType == "d");
 
-        if (raws.find(bname) != raws.end() && bankId > 0 && bankType == RAWINT_ID) {
-
-            // looping over the hits
-            for (unsigned int nh = 0; nh < HO.size(); nh++) {
-
-                int hipoBankIndex = lastHipoTrueInfoBankIndex + nh;
-
-                map<string, double> theseRaws = HO[nh].getRaws();
-
-                trueInfoBank->putByte("detector", hipoBankIndex, detectorID);
-
-                for (auto &thisVar: theseRaws) {
-
-                    // found data match to bank definition
-                    if (thisVar.first == bname) {
-
-                        string varType = rawBank.getVarType(thisVar.first);
-
-                        string hipoName = getHipoVariableName(bname);
-
-                        if (hipoName == "hitn") {
-                            thisVar.second = nh + 1;
-                        }
-
-                        if (varType == "i") {
-                            trueInfoBank->putInt(hipoName.c_str(), hipoBankIndex, thisVar.second);
-                        } else if (varType == "d") {
-                            trueInfoBank->putFloat(hipoName.c_str(), hipoBankIndex, thisVar.second);
-                        }
-
-                        if (verbosity > 2) {
-                            cout << " Hit Type: " << hitType << ", detector id: " << detectorID << ", hit index " << nh << ", bank hit index " << hipoBankIndex << ", name " << bname << ", hname "
-                                 << hipoName << ", value: " << thisVar.second << ", raw/dgt: " << bankType << ", type: " << varType << endl;
-                        }
-                    }
+            for (size_t nh = 0; nh < nHits; ++nh) {
+                const int hipoBankIndex = lastHipoTrueInfoBankIndex + (int)nh;
+                const map<string, double>& theseRaws = HO[nh].getRawsRef();
+                auto it = theseRaws.find(bname);
+                if (it == theseRaws.end()) continue;
+                double val = isHitn ? double(nh + 1) : it->second;
+                if (isInt) {
+                    trueInfoBank->putInt(hipoNameC, hipoBankIndex, val);
+                } else if (isDbl) {
+                    trueInfoBank->putFloat(hipoNameC, hipoBankIndex, val);
+                }
+                if (__builtin_expect(verbosity > 2, 0)) {
+                    cout << " Hit Type: " << hitType << ", detector id: " << detectorID << ", hit index " << nh << ", bank hit index " << hipoBankIndex << ", name " << bname << ", hname "
+                         << hipoName << ", value: " << val << ", raw/dgt: " << bankType << ", type: " << varType << endl;
                 }
             }
-
         }
     }
-    lastHipoTrueInfoBankIndex = lastHipoTrueInfoBankIndex + HO.size();
-
-
-    // loop over variable names
-    for (map<int, string>::iterator it = rawBank.orderedNames.begin(); it != rawBank.orderedNames.end(); it++) {
-
-        int bankId = rawBank.getVarId(it->second);
-        int bankType = rawBank.getVarBankType(it->second);
-
-        // we only need the first hit to get the definitions
-        map<string, double> raws = HO[0].getRaws();
-
-        if (raws.find(it->second) != raws.end() && bankId > 0 && bankType == RAWINT_ID) {
-            vector<double> thisVar;
-            for (unsigned int nh = 0; nh < HO.size(); nh++) {
-                map<string, double> theseRaws = HO[nh].getRaws();
-                thisVar.push_back(theseRaws[it->second]);
-            }
-        }
-    }
+    lastHipoTrueInfoBankIndex += (int)nHits;
 }
 
 
-void hipo_output::writeG4DgtIntegrated(outputContainer *output, vector <hitOutput> HO, string hitType, map <string, gBank> *banksMap) {
-    if (HO.size() == 0) return;
+void hipo_output::writeG4DgtIntegrated(outputContainer *output, const vector<hitOutput>& HO, string hitType, map <string, gBank> *banksMap) {
+    if (HO.empty()) return;
     int verbosity = int(output->gemcOpt.optMap["BANK_VERBOSITY"].arg);
 
     gBank thisHitBank = getBankFromMap(hitType, banksMap);
@@ -624,8 +592,8 @@ void hipo_output::writeG4DgtIntegrated(outputContainer *output, vector <hitOutpu
     // perform initializations if necessary
     initBank(output, thisHitBank, DGTINT_ID);
 
-    // we only need the first hit to get the definitions
-    map<string, double> dgts = HO[0].getDgtz();
+    const map<string, double>& dgts0 = HO[0].getDgtzRef();
+    const size_t nHits = HO.size();
 
     bool hasADCBank = false;
     bool hasTDCBank = false;
@@ -634,214 +602,104 @@ void hipo_output::writeG4DgtIntegrated(outputContainer *output, vector <hitOutpu
     hipo::schema detectorADCSchema = output->hipoSchema->getSchema(hitType, 0);
     hipo::schema detectorTDCSchema = output->hipoSchema->getSchema(hitType, 1);
     hipo::schema detectorWFSchema  = output->hipoSchema->getSchema(hitType, 2);
-    hipo::bank detectorADCBank(detectorADCSchema, HO.size());
-    hipo::bank detectorTDCBank(detectorTDCSchema, HO.size());
-    hipo::bank detectorWFBank(detectorWFSchema, HO.size());
+    hipo::bank detectorADCBank(detectorADCSchema, nHits);
+    hipo::bank detectorTDCBank(detectorTDCSchema, nHits);
+    hipo::bank detectorWFBank(detectorWFSchema, nHits);
 
-    // check if there is at least one adc or tdc var
-    // and if the schema is valid
     for (auto &bankName: dgtBank.orderedNames) {
-
-        // flag ADC content if any variable has ADC_ prefix AND detectorADCSchema exists
         if (bankName.second.find("ADC_") != string::npos) {
-            if (detectorADCSchema.getEntryName(0) != "empty") {
-                hasADCBank = true;
-            }
+            if (detectorADCSchema.getEntryName(0) != "empty") hasADCBank = true;
         }
-
-        // flag TDC content if any variable has TDC_ prefix detectorTDCSchema schema exists
         if (bankName.second.find("TDC_") != string::npos) {
-
-            if (detectorTDCSchema.getEntryName(0) != "empty") {
-                hasTDCBank = true;
-            }
+            if (detectorTDCSchema.getEntryName(0) != "empty") hasTDCBank = true;
         }
-
-        // flag WF content if any variable has WF_ prefix detectorWFSchema schema exists
         if (bankName.second.find("WF_") != string::npos) {
-
-            if (detectorWFSchema.getEntryName(0) != "empty") {
-                hasWFBank = true;
-            }
+            if (detectorWFSchema.getEntryName(0) != "empty") hasWFBank = true;
         }
     }
 
-    if (verbosity > 2) {
-        if (hasADCBank) {
-            cout << hitType << " has ADC bank." << endl;
-        }
-        if (hasTDCBank) {
-            cout << hitType << " has TDC bank." << endl;
-        }
-        if (hasWFBank) {
-            cout << hitType << " has WF bank." << endl;
-        }
+    if (__builtin_expect(verbosity > 2, 0)) {
+        if (hasADCBank) cout << hitType << " has ADC bank." << endl;
+        if (hasTDCBank) cout << hitType << " has TDC bank." << endl;
+        if (hasWFBank)  cout << hitType << " has WF bank." << endl;
     }
 
-
-    // looping over the loaded banknames (this to make sure we only publish the ones declared
-    // we actually never used this steps and it's actually cumbersome. To be removed in gemc3
     for (auto &bankName: dgtBank.orderedNames) {
+        const string& bname = bankName.second;
+        int bankId = dgtBank.getVarId(bname);
+        int bankType = dgtBank.getVarBankType(bname);
 
-        string bname = bankName.second;
-        int bankId = dgtBank.getVarId(bname);       // bankId is num
-        int bankType = dgtBank.getVarBankType(bname); // bankType: 1 = raw 2 = dgt
+        if (dgts0.find(bname) != dgts0.end() && bankId > 0 && bankType == DGTINT_ID) {
+            const string varType = dgtBank.getVarType(bname);
+            const bool isByte = (bname == "sector" || bname == "layer" || bname == "order");
+            const bool isComp = (bname == "component");
+            const bool isADC  = (bname.rfind("ADC_", 0) == 0);
+            const bool isTDC  = (bname.rfind("TDC_", 0) == 0);
+            const bool isWFts = (bname == "WF_timestamp");
+            const bool isWFs  = (bname.rfind("wf_s", 0) == 0);
+            const string subName = (isADC || isTDC) ? bname.substr(4) : (isWFs ? ("s" + to_string(stoi(bname.substr(4)))) : bname);
+            const char* colC = subName.c_str();
+            const char* bnameC = bname.c_str();
+            const bool isI = (varType == "i");
+            const bool isD = (varType == "d");
+            const bool isL = (varType == "l");
 
-        if (dgts.find(bname) != dgts.end() && bankId > 0 && bankType == DGTINT_ID) {
-
-            if (hasADCBank) {
-
-                // looping over the hits
-                for (unsigned int nh = 0; nh < HO.size(); nh++) {
-
-                    map<string, double> theseDgts = HO[nh].getDgtz();
-                    for (auto &thisVar: theseDgts) {
-
-                        // found data match to bank definition
-                        if (thisVar.first == bname) {
-
-                            string varType = dgtBank.getVarType(thisVar.first);
-
-                            // sector, layer, component are common in adc/tdc so their names are w/o prefix
-                            // sector, layers are "Bytes"
-                            if (bname == "sector" || bname == "layer" || bname == "order") {
-                                detectorADCBank.putByte(bname.c_str(), nh, thisVar.second);
-                            } else if (bname == "component") {
-                                detectorADCBank.putShort(bname.c_str(), nh, thisVar.second);
-                            } else {
-                                // all other ADC vars must begin with "ADC_"
-                                if (bname.find("ADC_") == 0) {
-                                    string adcName = bname.substr(4);
-                                    if (varType == "i") {
-                                        detectorADCBank.putInt(adcName.c_str(), nh, thisVar.second);
-                                    } else if (varType == "d") {
-                                        detectorADCBank.putFloat(adcName.c_str(), nh, thisVar.second);
-                                    } else if (varType == "l") {
-                                        detectorADCBank.putLong(adcName.c_str(), nh, thisVar.second);
-                                    }
-                                }
-                            }
-
-                            if (verbosity > 2) {
-                                cout << "hit index " << nh << ", name " << bname << ", value: " << thisVar.second << ", raw/dgt: " << bankType << ", type: " << varType << endl;
-                            }
-                        }
-                    }
-                }
-
-            }
-
-            if (hasTDCBank) {
-
-                // looping over the hits
-                for (unsigned int nh = 0; nh < HO.size(); nh++) {
-                    map<string, double> theseDgts = HO[nh].getDgtz();
-                    for (auto &thisVar: theseDgts) {
-
-                        // found data match to bank definition
-                        if (thisVar.first == bname) {
-
-                            string varType = dgtBank.getVarType(thisVar.first);
-
-                            // sector, layer, component are common in adc/tdc so their names are w/o prefix
-                            // sector, layers are "Bytes"
-                            if (bname == "sector" || bname == "layer" || bname == "order") {
-                                detectorTDCBank.putByte(bname.c_str(), nh, thisVar.second);
-                            } else if (bname == "component") {
-                                detectorTDCBank.putShort(bname.c_str(), nh, thisVar.second);
-                            } else {
-                                // all other TDC vars must begin with "ADC_"
-                                if (bname.find("TDC_") == 0) {
-                                    string adcName = bname.substr(4);
-                                    if (varType == "i") {
-                                        detectorTDCBank.putInt(adcName.c_str(), nh, thisVar.second);
-                                    } else if (varType == "d") {
-                                        detectorTDCBank.putFloat(adcName.c_str(), nh, thisVar.second);
-                                    } else if (varType == "l") {
-                                        detectorTDCBank.putLong(adcName.c_str(), nh, thisVar.second);
-                                    }
-                                }
-
-                            }
-
-                            // do not repeat message logged above if hasADCBank was true
-                            if (verbosity > 2 && !hasADCBank) {
-                                cout << "hit index " << nh << ", name " << thisVar.first << ", value: " << thisVar.second << ", raw/dgt: " << bankType << ", type: " << varType << endl;
-                            }
-                        }
-                    }
+            if (hasADCBank && (isByte || isComp || isADC)) {
+                for (size_t nh = 0; nh < nHits; ++nh) {
+                    const auto& theseDgts = HO[nh].getDgtzRef();
+                    auto it = theseDgts.find(bname);
+                    if (it == theseDgts.end()) continue;
+                    const double val = it->second;
+                    if (isByte)      detectorADCBank.putByte(bnameC, nh, val);
+                    else if (isComp) detectorADCBank.putShort(bnameC, nh, val);
+                    else if (isI)    detectorADCBank.putInt(colC, nh, val);
+                    else if (isD)    detectorADCBank.putFloat(colC, nh, val);
+                    else if (isL)    detectorADCBank.putLong(colC, nh, val);
                 }
             }
-
-
-            if (hasWFBank) {
-                // looping over the hits
-                for (unsigned int nh = 0; nh < HO.size(); nh++) {
-
-                    map<string, double> theseDgts = HO[nh].getDgtz();
-                    for (auto &thisVar: theseDgts) {
-
-                        // found data match to bank definition
-                        if (thisVar.first == bname) {
-
-                            string varType = dgtBank.getVarType(thisVar.first);
-
-                            // sector, layer, component are common in adc/tdc so their names are w/o prefix
-                            // sector, layers are "Bytes"
-                            if (bname == "sector" || bname == "layer" || bname == "order") {
-                                detectorWFBank.putByte(bname.c_str(), nh, thisVar.second);
-                            } else if (bname == "component") {
-                                detectorWFBank.putShort(bname.c_str(), nh, thisVar.second);
-                            } else if (bname == "WF_timestamp") {
-                                detectorWFBank.putLong("timestamp", nh, thisVar.second);
-                            } else {
-                                // all other ADC vars must begin with "ADC_"
-                                if (bname.find("wf_s") == 0) {
-                                    // sample number is the string following "WF_s" converted to int
-                                    int sample_value = stoi(bname.substr(4));
-                                    string wfname = "s" + to_string(sample_value);
-                                    detectorWFBank.putShort(wfname.c_str(), nh, thisVar.second);
-                                }
-                            }
-
-                            if (verbosity > 2) {
-                                cout << "hit index " << nh << ", name " << bname << ", value: " << thisVar.second << ", raw/dgt: " << bankType << ", type: " << varType << endl;
-                            }
-                        }
-                    }
+            if (hasTDCBank && (isByte || isComp || isTDC)) {
+                for (size_t nh = 0; nh < nHits; ++nh) {
+                    const auto& theseDgts = HO[nh].getDgtzRef();
+                    auto it = theseDgts.find(bname);
+                    if (it == theseDgts.end()) continue;
+                    const double val = it->second;
+                    if (isByte)      detectorTDCBank.putByte(bnameC, nh, val);
+                    else if (isComp) detectorTDCBank.putShort(bnameC, nh, val);
+                    else if (isI)    detectorTDCBank.putInt(colC, nh, val);
+                    else if (isD)    detectorTDCBank.putFloat(colC, nh, val);
+                    else if (isL)    detectorTDCBank.putLong(colC, nh, val);
                 }
             }
-
+            if (hasWFBank && (isByte || isComp || isWFts || isWFs)) {
+                for (size_t nh = 0; nh < nHits; ++nh) {
+                    const auto& theseDgts = HO[nh].getDgtzRef();
+                    auto it = theseDgts.find(bname);
+                    if (it == theseDgts.end()) continue;
+                    const double val = it->second;
+                    if (isByte)      detectorWFBank.putByte(bnameC, nh, val);
+                    else if (isComp) detectorWFBank.putShort(bnameC, nh, val);
+                    else if (isWFts) detectorWFBank.putLong("timestamp", nh, val);
+                    else if (isWFs)  detectorWFBank.putShort(colC, nh, val);
+                }
+            }
         }
     }
     if (hasADCBank) {
-        if (verbosity > 2) {
-            detectorADCBank.show();
-        }
+        if (__builtin_expect(verbosity > 2, 0)) detectorADCBank.show();
         outEvent->addStructure(detectorADCBank);
     }
     if (hasTDCBank) {
-        if (verbosity > 2) {
-            detectorTDCBank.show();
-        }
+        if (__builtin_expect(verbosity > 2, 0)) detectorTDCBank.show();
         outEvent->addStructure(detectorTDCBank);
     }
     if (hasWFBank) {
-        if (verbosity > 2) {
-            detectorWFBank.show();
-        }
+        if (__builtin_expect(verbosity > 2, 0)) detectorWFBank.show();
         outEvent->addStructure(detectorWFBank);
     }
-
 }
 
 
-// index 0: hit number
-// index 1: step index
-// index 2: charge at electronics
-// index 3: time at electronics
-// index 4: vector of identifiers - have to match the translation table
-void hipo_output::writeChargeTime(outputContainer *output, vector <hitOutput> HO, string hitType, map <string, gBank> *banksMap) {
+void hipo_output::writeChargeTime(outputContainer *output, const vector<hitOutput>& HO, string hitType, map <string, gBank> *banksMap) {
     if (HO.size() == 0) return;
 
     gBank thisHitBank = getBankFromMap(hitType, banksMap);
@@ -884,7 +742,7 @@ void hipo_output::writeChargeTime(outputContainer *output, vector <hitOutput> HO
 }
 
 
-void hipo_output::writeG4RawAll(outputContainer *output, vector <hitOutput> HO, string hitType, map <string, gBank> *banksMap) {
+void hipo_output::writeG4RawAll(outputContainer *output, const vector<hitOutput>& HO, string hitType, map <string, gBank> *banksMap) {
 }
 
 void hipo_output::writeFADCMode1(map<int, vector<hitOutput> > HO, int ev_number) {

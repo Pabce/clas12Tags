@@ -65,6 +65,13 @@ const char *GEMC_VERSION = "gemc 5.14" ;
 #include "gemcUtils.h"
 #include "ActionInitialization.h"
 #include "warp_profiler.h"
+#include "hipo4/reader.h"
+#include <chrono>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
 
 // c++ headers
 #include <unistd.h>  // needed for get_pid
@@ -106,6 +113,7 @@ QCoreApplication *createApplication(int &argc, char *argv[], double use_gui) {
 
 int main(int argc, char **argv) {
     clock_t startTime = clock();
+    auto wallStartAll = std::chrono::steady_clock::now();
     cout << endl;
 
     goptions gemcOpt;
@@ -370,6 +378,141 @@ int main(int argc, char **argv) {
         if (session != nullptr) delete session;
     } else {
         if (exec_macro != "/control/execute no") UImanager->ApplyCommand(exec_macro.c_str());
+        int warpWorkers = 1;
+        if (const char* ww = std::getenv("WARP_WORKERS")) {
+            warpWorkers = std::atoi(ww);
+        }
+        const bool canForkPool = (warpWorkers > 1 && nEventsToProcess > warpWorkers + 1 &&
+                                  outContainer.outType == "hipo" && gActions->genAction->isLundInput());
+
+        if (canForkPool) {
+            // 1. Run Event 1 in parent to write Event 1 + warm up Geant4 voxels/caches & pre-init ALL CCDB hitprocess tables!
+            UImanager->ApplyCommand("/run/beamOn 1");
+            gActions->evtAction->preInitAllHitProcesses();
+
+            // 2. Scan all LUND event byte offsets from byte 0 (skipping event 0 already run by parent)
+            string lundPath = trimSpacesFromString(gActions->genAction->getLundFilename());
+            std::vector<std::streampos> allOffsets;
+            {
+                std::ifstream scan(lundPath.c_str(), std::ios::in | std::ios::binary);
+                if (!scan.is_open()) {
+                    std::cerr << "  !!! [WarpPool] Cannot open LUND file for offset scan: [" << lundPath << "]" << std::endl;
+                }
+                std::string line;
+                while ((long int)allOffsets.size() < nEventsToProcess) {
+                    std::streampos pos = scan.tellg();
+                    if (pos == std::streampos(-1)) break;
+                    if (!std::getline(scan, line)) break;
+                    size_t firstNonWs = line.find_first_not_of(" \t\r\n");
+                    if (firstNonWs == std::string::npos) continue;
+                    int npart = 0;
+                    {
+                        std::istringstream iss(line);
+                        if (!(iss >> npart) || npart <= 0) break;
+                    }
+                    allOffsets.push_back(pos);
+                    bool ok = true;
+                    for (int p = 0; p < npart; ++p) {
+                        if (!std::getline(scan, line)) { ok = false; break; }
+                    }
+                    if (!ok) break;
+                }
+            }
+            std::vector<std::streampos> evOffsets;
+            if (allOffsets.size() > 1) {
+                evOffsets.assign(allOffsets.begin() + 1, allOffsets.end());
+            }
+
+            const long int remEvents = (long int)evOffsets.size();
+            if (warpWorkers > remEvents) warpWorkers = (int)remEvents;
+            const long baseSeed = CLHEP::HepRandom::getTheSeed();
+            const string baseOut = outContainer.outFile;
+
+            std::cout << "  > [WarpPool] Forking " << warpWorkers << " COW workers for " << remEvents
+                      << " remaining events (1 + " << remEvents << " = " << (1 + remEvents)
+                      << " total, shared geometry+field+physics+CCDB!)" << std::endl;
+            std::fflush(nullptr);
+
+            auto wallPoolStart = std::chrono::steady_clock::now();
+            start_events = clock();
+
+            std::vector<pid_t> pids(warpWorkers, -1);
+            std::vector<string> workerFiles(warpWorkers);
+
+            for (int w = 0; w < warpWorkers; ++w) {
+                const long int sIdx = (remEvents * w) / warpWorkers;
+                const long int eIdx = (remEvents * (w + 1)) / warpWorkers;
+                const long int cnt  = eIdx - sIdx;
+                workerFiles[w] = baseOut + ".warp_w" + std::to_string(w) + ".hipo";
+
+                pid_t pid = fork();
+                if (pid < 0) {
+                    std::cerr << "  !!! [WarpPool] fork() failed for worker " << w << std::endl;
+                    _exit(1);
+                } else if (pid == 0) {
+                    // Child worker: independent LUND fd, independent RNG seed, independent HIPO writer, 100% COW shared memory!
+                    CLHEP::HepRandom::setTheSeed(baseSeed + (long)(w + 1) * 100003L);
+                    gActions->genAction->seekLundForWorker(evOffsets[sIdx], (int)(2 + sIdx));
+                    gActions->evtAction->SetEvtNumber((int)(2 + sIdx));
+                    outContainer.reopenHipoForWorker(workerFiles[w]);
+                    char cmd[100];
+                    snprintf(cmd, sizeof(cmd), "/run/beamOn %ld", cnt);
+                    UImanager->ApplyCommand(cmd);
+                    outContainer.hipoWriter->close();
+                    _exit(0);
+                } else {
+                    pids[w] = pid;
+                }
+            }
+
+            int failed = 0;
+            for (int w = 0; w < warpWorkers; ++w) {
+                int status = 0;
+                waitpid(pids[w], &status, 0);
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                    std::cerr << "  !!! [WarpPool] worker " << w << " failed (status=" << status << ")" << std::endl;
+                    failed++;
+                }
+            }
+            if (failed > 0) {
+                std::cerr << "  !!! [WarpPool] Aborting due to " << failed << " failed worker(s)." << std::endl;
+                return 1;
+            }
+
+            auto wallSimDone = std::chrono::steady_clock::now();
+            // 3. Merge worker HIPO4 files in exact event order into parent's hipoWriter!
+            long int mergedCount = 0;
+            hipo::event mergeEv;
+            for (int w = 0; w < warpWorkers; ++w) {
+                hipo::reader r;
+                r.open(workerFiles[w].c_str());
+                while (r.next()) {
+                    r.read(mergeEv);
+                    outContainer.hipoWriter->addEvent(mergeEv);
+                    mergedCount++;
+                }
+                std::remove(workerFiles[w].c_str());
+            }
+            auto wallPoolDone = std::chrono::steady_clock::now();
+
+            double wallAllSec   = std::chrono::duration<double>(wallPoolDone - wallStartAll).count();
+            double wallSimSec   = std::chrono::duration<double>(wallSimDone  - wallPoolStart).count();
+            double wallEvSec    = std::chrono::duration<double>(wallPoolDone - wallPoolStart).count();
+            double mergeMs      = std::chrono::duration<double, std::milli>(wallPoolDone - wallSimDone).count();
+            double evPerSecSim  = (wallSimSec > 0.0) ? (remEvents / wallSimSec) : 0.0;
+            double evPerSecTot  = (wallEvSec  > 0.0) ? (remEvents / wallEvSec)  : 0.0;
+
+            std::cout << "  > [WarpPool] W=" << warpWorkers << " merged=" << (1 + mergedCount)
+                      << " events | sim_wall=" << wallSimSec << "s (" << evPerSecSim << " ev/s)"
+                      << " | merge=" << mergeMs << "ms | events_wall=" << wallEvSec << "s ("
+                      << evPerSecTot << " ev/s, " << (1000.0 / std::max(1e-9, evPerSecTot)) << " ms/ev)"
+                      << " | total_wall=" << wallAllSec << "s" << std::endl;
+            std::cout << " > Total gemc time: " << wallAllSec << " seconds.  Events only time: " << wallEvSec << " seconds. " << std::endl;
+            closeGdb();
+            delete runManager;
+            return 0;
+        }
+
         start_events = clock();
         if (nEventsToProcess > 0) {
             start_events = clock();

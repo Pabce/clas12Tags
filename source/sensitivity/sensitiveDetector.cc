@@ -304,6 +304,124 @@ G4bool sensitiveDetector::ProcessHits(G4Step* aStep, G4TouchableHistory*)
 	return true;
 }
 
+void sensitiveDetector::AddFastDeposit(const G4VPhysicalVolume* pv,
+                                       const G4ThreeVector& xyz,
+                                       const G4ThreeVector& Lxyz,
+                                       double edep,
+                                       double ctime,
+                                       const G4Track* trk)
+{
+	if (__builtin_expect(skipSensitivity || edep <= 0.0 || !pv || !trk || !hitCollection, 0)) return;
+
+	CachedVolInfo* vinfo = nullptr;
+	auto itV = pvCache.find(pv);
+	if (__builtin_expect(itV != pvCache.end(), 1)) {
+		vinfo = &itV->second;
+	} else {
+		string vname = pv->GetName();
+		auto itH = hallMap->find(vname);
+		if (itH == hallMap->end()) return;
+		CachedVolInfo info;
+		info.det = &itH->second;
+		info.volName = &itH->first;
+		info.hasNcopy = false;
+		for (const auto& id : info.det->identity) {
+			if (id.rule.find("ncopy") != string::npos) {
+				info.hasNcopy = true;
+				break;
+			}
+		}
+		vinfo = &pvCache.emplace(pv, info).first->second;
+	}
+
+	const detector& det = *(vinfo->det);
+	if (__builtin_expect(ProcessHitRoutine == nullptr, 0)) {
+		ProcessHitRoutine = getHitProcess(hitProcessMap, det.hitType);
+		if (!ProcessHitRoutine) return;
+	}
+
+	const G4ParticleDefinition* pdef = trk->GetDefinition();
+	const int tid = trk->GetTrackID();
+	const int pid = pdef->GetPDGEncoding();
+	const int q   = (int)pdef->GetPDGCharge();
+	const G4ThreeVector& vert = trk->GetVertexPosition();
+	const G4ThreeVector& pxyz = trk->GetMomentum();
+	const double ene = trk->GetTotalEnergy();
+
+	int procCode = 999;
+	const G4VProcess* cproc = trk->GetCreatorProcess();
+	if (cproc) {
+		auto itP = procIdCache.find(cproc);
+		if (__builtin_expect(itP != procIdCache.end(), 1)) {
+			procCode = itP->second;
+		} else {
+			procCode = processID(cproc->GetProcessName());
+			procIdCache.emplace(cproc, procCode);
+		}
+	}
+	static const string kScintMat = "scintillator";
+	const G4Material* mat = pv->GetLogicalVolume()->GetMaterial();
+	const string& materialName = mat ? mat->GetName() : kScintMat;
+
+	vector<identifier> VID = det.identity;
+	for (size_t i = 0; i < VID.size(); ++i) {
+		VID[i].time       = ctime;
+		VID[i].TimeWindow = SDID.timeWindow;
+		VID[i].TrackId    = tid;
+	}
+	if (!VID.empty()) VID.back().id_sharing = 1;
+
+	const uint64_t hkey = hashIdentifiers(VID);
+	MHit* thisHit = nullptr;
+	auto itB = hitBuckets.find(hkey);
+	if (itB != hitBuckets.end()) {
+		for (MHit* cand : itB->second) {
+			if (matchIdentifiersFast(cand->GetIdRef(), VID)) {
+				thisHit = cand;
+				break;
+			}
+		}
+	}
+
+	if (thisHit == nullptr) {
+		thisHit = new MHit();
+		thisHit->SetPos(xyz);
+		thisHit->SetLPos(Lxyz);
+		thisHit->SetVert(vert);
+		thisHit->SetTime(ctime);
+		thisHit->SetEdep(edep);
+		thisHit->SetDx(10.0 * CLHEP::mm);
+		thisHit->SetMom(pxyz);
+		thisHit->SetE(ene);
+		thisHit->SetTrackId(tid);
+		thisHit->SetDetector(&det);
+		thisHit->SetId(VID);
+		thisHit->SetPID(pid);
+		thisHit->SetCharge(q);
+		thisHit->SetMatName(materialName);
+		thisHit->SetProcID(procCode);
+		thisHit->SetSDID(SDID);
+		thisHit->SetMgnf(0.0);
+		hitCollection->insert(thisHit);
+		hitBuckets[hkey].push_back(thisHit);
+	} else {
+		thisHit->SetPos(xyz);
+		thisHit->SetLPos(Lxyz);
+		thisHit->SetVert(vert);
+		thisHit->SetTime(ctime);
+		thisHit->SetEdep(edep);
+		thisHit->SetDx(10.0 * CLHEP::mm);
+		thisHit->SetMom(pxyz);
+		thisHit->SetE(ene);
+		thisHit->SetTrackId(tid);
+		thisHit->SetPID(pid);
+		thisHit->SetCharge(q);
+		thisHit->SetMatName(materialName);
+		thisHit->SetProcID(procCode);
+		thisHit->SetMgnf(0.0);
+	}
+}
+
 void sensitiveDetector::EndOfEvent(G4HCofThisEvent*)
 {
 	int nhitC = hitCollection->GetSize();

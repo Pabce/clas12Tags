@@ -237,9 +237,10 @@ map<string, double> htcc_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 		if( efficiency != nullptr ) gotefficiency = true;
 	}
 	
+	static const bool warpHtccPreQE = (std::getenv("WARP_STOCK_HTCC_QE") == nullptr);
 	for( unsigned int iphoton = 0; iphoton<TIDS.size(); iphoton++ ) {
 		//loop over all unique photons contributing to the hit:
-		if( gotefficiency ) {
+		if( gotefficiency && !warpHtccPreQE ) {
 			// If the material of this detector has a material properties table
 			// with "EFFICIENCY" defined, then "detect" this photon with probability = efficiency
 			bool outofrange = false;

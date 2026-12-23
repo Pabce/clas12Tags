@@ -380,7 +380,7 @@ void evio_output :: initBank(outputContainer* output, gBank thisHitBank, int wha
 }
 
 
-void evio_output :: writeG4RawIntegrated(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void evio_output :: writeG4RawIntegrated(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 
@@ -409,7 +409,7 @@ void evio_output :: writeG4RawIntegrated(outputContainer* output, vector<hitOutp
 }
 
 
-void evio_output :: writeG4DgtIntegrated(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void evio_output :: writeG4DgtIntegrated(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 	
@@ -442,7 +442,7 @@ void evio_output :: writeG4DgtIntegrated(outputContainer* output, vector<hitOutp
 // index 2: charge at electronics
 // index 3: time at electronics
 // index 4: vector of identifiers - have to match the translation table
-void evio_output :: writeChargeTime(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void evio_output :: writeChargeTime(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 
@@ -500,7 +500,7 @@ void evio_output :: writeChargeTime(outputContainer* output, vector<hitOutput> H
 }
 
 
-void evio_output :: writeG4RawAll(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void evio_output :: writeG4RawAll(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 

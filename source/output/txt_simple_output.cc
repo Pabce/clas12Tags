@@ -234,7 +234,7 @@ void txt_simple_output ::  initBank(outputContainer* output, gBank thisHitBank)
 
 // write out true information. This is common to all banks
 // and not contained in the banks definitions
-void txt_simple_output ::  writeG4RawIntegrated(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void txt_simple_output ::  writeG4RawIntegrated(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 
@@ -273,7 +273,7 @@ void txt_simple_output ::  writeG4RawIntegrated(outputContainer* output, vector<
 
 // write out true information step by step. This is common to all banks
 // and not contained in the banks definitions
-void txt_simple_output ::  writeG4RawAll(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void txt_simple_output ::  writeG4RawAll(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 
@@ -311,7 +311,7 @@ void txt_simple_output ::  writeG4RawAll(outputContainer* output, vector<hitOutp
 }
 
 
-void txt_simple_output ::  writeG4DgtIntegrated(outputContainer* output, vector<hitOutput> HO,  string hitType, map<string, gBank> *banksMap)
+void txt_simple_output ::  writeG4DgtIntegrated(outputContainer* output, const vector<hitOutput>& HO,  string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 
@@ -351,7 +351,7 @@ void txt_simple_output ::  writeG4DgtIntegrated(outputContainer* output, vector<
 // index 2: charge at electronics
 // index 3: time at electronics
 // index 4: vector of identifiers - have to match the translation table
-void txt_simple_output :: writeChargeTime(outputContainer* output, vector<hitOutput> HO, string hitType, map<string, gBank> *banksMap)
+void txt_simple_output :: writeChargeTime(outputContainer* output, const vector<hitOutput>& HO, string hitType, map<string, gBank> *banksMap)
 {
 	if(HO.size() == 0) return;
 

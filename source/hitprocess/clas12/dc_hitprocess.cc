@@ -313,10 +313,30 @@ map<string, double> dc_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 	
 	G4ThreeVector rotated_vector;
 	
+	static const bool warpSegDoca = (std::getenv("WARP_STOCK_DC_DOCA") == nullptr);
+	bool hasPrevSame = false;
+	double prevY = 0.0, prevZ = 0.0;
 	for(unsigned int s=0; s<nsteps; s++)
-	{   
-		G4ThreeVector DOCA(0, Lpos[s].y() + ylength - wirePos.y(), Lpos[s].z() + zlength - wirePos.z()); // local cylinder
-		if(DOCA.mag() <= doca && stepTrackId[s] == trackIds )
+	{
+		const double curY = Lpos[s].y() + ylength - wirePos.y();
+		const double curZ = Lpos[s].z() + zlength - wirePos.z();
+		double stepDoca = std::hypot(curY, curZ);
+		if (warpSegDoca && stepTrackId[s] == trackIds) {
+			if (hasPrevSame) {
+				const double dy = curY - prevY;
+				const double dz = curZ - prevZ;
+				const double len2 = dy*dy + dz*dz;
+				if (len2 > 1e-12) {
+					double tseg = -(prevY*dy + prevZ*dz) / len2;
+					if (tseg < 0.0) tseg = 0.0;
+					else if (tseg > 1.0) tseg = 1.0;
+					const double segD = std::hypot(prevY + tseg*dy, prevZ + tseg*dz);
+					if (segD < stepDoca) stepDoca = segD;
+				}
+			}
+			prevY = curY; prevZ = curZ; hasPrevSame = true;
+		}
+		if(stepDoca <= doca && stepTrackId[s] == trackIds )
 		{
 			//Get the momentum vector, which shall be rotated:
 			rotated_vector = G4ThreeVector(mom[s].x(),mom[s].y(),mom[s].z());
@@ -351,7 +371,7 @@ map<string, double> dc_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 			//alpha in degrees (reduced alpha always between 0 and 30 deg.)
 			alpha = ralpha/deg;
 			
-			doca = DOCA.mag();
+			doca = stepDoca;
 			// LR not used anymore
 			// if(DOCA.y() >=0 ) LR = 1;
 			// else  LR = -1;

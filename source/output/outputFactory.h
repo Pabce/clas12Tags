@@ -101,12 +101,14 @@ public:
 
 
 	// may want to insert verbosity here?
-	map<string, double>            getRaws()       {return raws;}
-	map<string, double>            getDgtz()       {return dgtz;}
-	map< string, vector <double> > getAllRaws()    {return allRaws;}
-	map< string, vector <int> >    getMultiDgt()   {return multiDgt;}
-	map< int, vector <double> >    getChargeTime() {return chargeTime;}
-	map< int, int >         	   getQuantumS()   {return quantumS;}
+	map<string, double>            getRaws() const       {return raws;}
+	map<string, double>            getDgtz() const       {return dgtz;}
+	const map<string, double>&     getRawsRef() const {return raws;}
+	const map<string, double>&     getDgtzRef() const {return dgtz;}
+	map< string, vector <double> > getAllRaws() const    {return allRaws;}
+	map< string, vector <int> >    getMultiDgt() const   {return multiDgt;}
+	map< int, vector <double> >    getChargeTime() const {return chargeTime;}
+	map< int, int >         	   getQuantumS() const   {return quantumS;}
 
 	double getIntRawVar(string s)
 	{
@@ -247,6 +249,14 @@ public:
 	// the file, since they are written into the header of the file.
 	// Thus the schema has to be declared in this base class
 	void initializeHipo(bool openFile);
+	void reopenHipoForWorker(const string& workerFile) {
+		outFile = workerFile;
+		hipoWriter = new hipo::writer();
+		for (auto &schema : hipoSchema->schemasToLoad) {
+			hipoWriter->getDictionary().addSchema(schema.second);
+		}
+		hipoWriter->open(outFile.c_str());
+	}
 	hipo::writer    *hipoWriter;
 	HipoSchema      *hipoSchema;
 
@@ -287,16 +297,16 @@ public:
 	virtual void writeAncestors (outputContainer*, vector<ancestorInfo>, gBank) = 0;
 
 	// write geant4 true integrated info
-	virtual void writeG4RawIntegrated(outputContainer*, vector<hitOutput>, string, map<string, gBank>*) = 0;
+	virtual void writeG4RawIntegrated(outputContainer*, const vector<hitOutput>&, string, map<string, gBank>*) = 0;
 
 	// write geant4 true info for every step
-	virtual void writeG4RawAll(outputContainer*, vector<hitOutput>, string, map<string, gBank>*) = 0;
+	virtual void writeG4RawAll(outputContainer*, const vector<hitOutput>&, string, map<string, gBank>*) = 0;
 
 	// write geant4 raw integrated info
-	virtual void writeG4DgtIntegrated(outputContainer*, vector<hitOutput>, string, map<string, gBank>*) = 0;
+	virtual void writeG4DgtIntegrated(outputContainer*, const vector<hitOutput>&, string, map<string, gBank>*) = 0;
 
 	// write geant4 charge / time (as seen by electronic) info
-	virtual void writeChargeTime(outputContainer*, vector<hitOutput>, string, map<string, gBank>*) = 0;
+	virtual void writeChargeTime(outputContainer*, const vector<hitOutput>&, string, map<string, gBank>*) = 0;
 
 	// write fadc mode 1 (full signal shape) - jlab hybrid banks. This uses the translation table to write the crate/slot/channel
 	virtual void writeFADCMode1(outputContainer*, vector<hitOutput>, int) = 0;

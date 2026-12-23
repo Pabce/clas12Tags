@@ -72,6 +72,16 @@ public:
 
 
 	bool isFileOpen() {return !gif.eof();}
+	bool isLundInput() const { return (gformat == "LUND" || gformat == "lund") && !gfilename.empty(); }
+	const string& getLundFilename() const { return gfilename; }
+	std::streampos getLundOffset() { return gif.tellg(); }
+	void seekLundForWorker(std::streampos offset, int startEventIdx) {
+		if (gif.is_open()) gif.close();
+		gif.clear();
+		string fn = gfilename; while (!fn.empty() && isspace((unsigned char)fn.front())) fn.erase(fn.begin()); while (!fn.empty() && isspace((unsigned char)fn.back())) fn.pop_back(); gif.open(fn.c_str(), std::ios::in | std::ios::binary);
+		gif.seekg(offset);
+		eventIndex = startEventIdx;
+	}
 
 	bool isRerun() { return rsp.enabled; }
 	int rerunEvent() { return rsp.currentevent >=0 ? rsp.events[rsp.currentevent] : 0; }

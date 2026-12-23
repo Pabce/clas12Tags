@@ -205,7 +205,8 @@ private:
 public:
     void BeginOfEventAction(const G4Event *);            ///< Routine at the start of each event
     void EndOfEventAction(const G4Event *);              ///< Routine at the end of each event
-    void SetEvtNumber(int N) { evtN = N; }                 ///< Sets Event Number
+    void SetEvtNumber(int N) { evtN = N; }
+    void preInitAllHitProcesses();                 ///< Sets Event Number
 
     runWeights rw;
     MTrackingAction *trkAction = nullptr;
