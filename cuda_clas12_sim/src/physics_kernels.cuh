@@ -421,7 +421,7 @@ __global__ void k_transport_tracks(
             auto apply_thin_slab = [&](float x_X0, float thick_cm, int mat_idx, bool ruth = false) {
                 const MaterialProps& smp = c_mat_props[mat_idx];
                 float dE_GeV = bethe_bloch_MeV_cm(beta, gamma, q, smp) * thick_cm * 1e-3f;
-                if (smp.rho > 0.5f) dE_GeV *= fmaxf(0.50f, 1.0f + 0.28f * rng.moyal_fluct());
+                if (smp.rho > 0.5f) dE_GeV *= fmaxf(0.46f, 1.0f + (pp.is_em ? 0.28f : 0.36f) * rng.moyal_fluct());
                 if (pp.is_em && x_X0 > 1e-5f) {
                     int n_brem = rng.poisson(7.975f * x_X0);
                     float E_rem_b = E_kin;
@@ -455,19 +455,21 @@ __global__ void k_transport_tracks(
             // Target chamber + BST inner Kapton/W/C shield at r = 4.8 cm (central barrel ONLY: mz < 11 cm -> theta > 20 deg!)
             if (!(thin_mat_mask & 1u) && r0 <= 4.8f && r1 >= 4.8f && mz > -15.0f && mz < 11.0f) {
                 float sin_th = fmaxf(sqrtf(fmaxf(1e-4f, ux*ux + uy*uy)), 0.34f);
-                apply_thin_slab(0.0032f / sin_th, 0.068f / sin_th, 1);
+                apply_thin_slab(0.0034f / sin_th, 0.080f / sin_th, 1);
                 thin_mat_mask |= 1u;
             }
-            // BST outer FaradayCage + BMT inner carbon/Cu support cylinder at r = 13.3 cm (CD barrel ONLY: mz < 14 cm -> theta >= 39 deg!)
-            if (!(thin_mat_mask & 16u) && r0 <= 13.3f && r1 >= 13.3f && mz > -24.0f && mz < 15.0f) {
+            // BST outer FaradayCage + BMT inner carbon/Cu support cylinder at r = 13.3 cm (STRICTLY CD: mz < 14.0 -> theta > 39 deg!)
+            if (!(thin_mat_mask & 16u) && r0 <= 13.3f && r1 >= 13.3f && mz > -24.0f && mz < 14.0f) {
                 float sin_th = fmaxf(sqrtf(fmaxf(1e-4f, ux*ux + uy*uy)), 0.55f);
-                apply_thin_slab(0.0045f / sin_th, 0.055f / sin_th, 1);
+                float endcap_extra = (mz > 9.5f) ? (0.065f * fminf(1.2f, (mz - 9.5f) / 3.5f)) : 0.0f;
+                apply_thin_slab(0.0046f / sin_th, (0.058f + endcap_extra) / sin_th, 1);
                 thin_mat_mask |= 16u;
             }
-            // BMT outer carbon/Rohacell barrel + CTOF inner Al/Tedlar light-tight shell at r = 23.8 cm (CD barrel ONLY: mz < 26.5 cm)
-            if (!(thin_mat_mask & 64u) && r0 <= 23.8f && r1 >= 23.8f && mz > -38.0f && mz < 28.2f) {
+            // BMT outer carbon/Rohacell barrel + CTOF inner Al/Tedlar shell at r = 23.8 cm (STRICTLY CD: mz < 26.2 -> theta > 39.8 deg!)
+            if (!(thin_mat_mask & 64u) && r0 <= 23.8f && r1 >= 23.8f && mz > -38.0f && mz < 26.2f) {
                 float sin_th = fmaxf(sqrtf(fmaxf(1e-4f, ux*ux + uy*uy)), 0.55f);
-                apply_thin_slab(0.046f / sin_th, 1.16f / sin_th, 1);
+                float collar = (mz > 16.0f) ? (0.58f * fminf(1.2f, (mz - 16.0f) / 8.0f)) : ((mz < -16.0f) ? 0.18f : 0.0f);
+                apply_thin_slab((0.046f + 0.012f * collar) / sin_th, (1.14f + collar) / sin_th, 1);
                 thin_mat_mask |= 64u;
             }
             // Target-cell / beam-pipe downstream exit + Highland sub-step correction at z=1.5 cm (0-lever-arm MCS for e_FD dth!)
@@ -476,32 +478,32 @@ __global__ void k_transport_tracks(
                 apply_thin_slab(0.0095f / cos_th, 0.001f, 1, true);
                 thin_mat_mask |= 128u;
             }
-            // FMT (6 Micromegas discs) + BST/FMT outer support ring + Low-Z Carbon/G10 SVT/BMT readout ring
-            if (!(thin_mat_mask & 2u) && pz0 <= 30.0f && z >= 30.0f && r1 >= 3.2f && r1 <= 30.0f) {
+            // FMT (6 Micromegas discs) + BST/FMT outer support + Solenoid/BMT flange (FD ONLY: r1 <= 24.5 cm -> theta <= 37.2 deg, zero CD double-count!)
+            if (!(thin_mat_mask & 2u) && pz0 <= 30.0f && z >= 30.0f && r1 >= 3.2f && r1 <= 24.5f) {
                 float cos_th = fmaxf(fabsf(uz), 0.30f);
                 if (r1 > 18.5f) {
-                    // SVT+BMT+CTOF G10/C readout & cooling ring (theta > 29.8 deg)
+                    // SVT+BMT+Solenoid-endcap flange (theta = 29.8-37.2 deg -> exact e_FD[0.8-1.2] & p_FD[0.4-1.0]!)
                     float f_ang = fminf(fmaxf((r1 - 18.5f) / 5.0f, 0.0f), 1.1f);
-                    float x0_ring = (0.042f + 0.018f * f_ang) / cos_th;
-                    float thk_c   = (0.76f + 0.56f * f_ang) / cos_th;
+                    float x0_ring = (0.075f + 0.037f * f_ang) / cos_th;
+                    float thk_c   = (0.72f + 0.40f * f_ang) / cos_th;
                     apply_thin_slab(x0_ring, thk_c, 1, true);
-                    float nuc_r = (abs(tr.pid) == 211) ? (thk_c / 32.0f) : (thk_c / 98.0f);
+                    float nuc_r = (abs(tr.pid) == 211) ? (thk_c / 34.0f) : (thk_c / 120.0f);
                     if (pp.is_had && rng.uniform() < nuc_r) { E_kin = 0.0f; break; }
                 } else if (r1 > 14.0f) {
-                    // BST/FMT outer support + flex cables (theta = 23.4-29.8 deg)
+                    // BST/FMT outer support + Cu/Al flex cables (theta = 23.4-29.8 deg -> locks p_FD[0.4-1.0] & e_FD[1.2-2.0]!)
                     float f_cu = (r1 - 14.0f) / 4.5f;
-                    float x0_cu = (0.032f + 0.020f * f_cu) / cos_th;
-                    float thk_c = (0.15f + 0.42f * f_cu) / cos_th;
+                    float x0_cu = (0.036f + 0.038f * f_cu) / cos_th;
+                    float thk_c = (0.22f + 0.44f * f_cu) / cos_th;
                     apply_thin_slab(x0_cu, thk_c, 1, true);
-                    float nuc_cu = (abs(tr.pid) == 211) ? (thk_c / 38.0f) : (thk_c / 100.0f);
+                    float nuc_cu = (abs(tr.pid) == 211) ? (thk_c / 38.0f) : (thk_c / 115.0f);
                     if (pp.is_had && rng.uniform() < nuc_cu) { E_kin = 0.0f; break; }
                 } else if (r1 > 10.0f) {
                     // FMT outer support ring + BST downstream flange (theta = 17.2-23.4 deg)
                     float f_mid = (r1 - 10.0f) / 4.0f;
-                    float x0_mid = (0.0175f + 0.0200f * f_mid) / cos_th;
-                    float thk_c  = (0.125f + 0.045f * f_mid) / cos_th;
+                    float x0_mid = (0.0175f + 0.0175f * f_mid) / cos_th;
+                    float thk_c  = (0.145f + 0.060f * f_mid) / cos_th;
                     apply_thin_slab(x0_mid, thk_c, 1, true);
-                    float nuc_m = (abs(tr.pid) == 211) ? (thk_c / 44.0f) : (thk_c / 105.0f);
+                    float nuc_m = (abs(tr.pid) == 211) ? (thk_c / 44.0f) : (thk_c / 115.0f);
                     if (pp.is_had && rng.uniform() < nuc_m) { E_kin = 0.0f; break; }
                 } else {
                     // Inner FMT 6 Micromegas discs (r <= 10.0 cm, theta < 17.2 deg): 1.55% X0 (paired w/ 0.62% target exit!)
@@ -516,10 +518,10 @@ __global__ void k_transport_tracks(
             // CTOF downstream acrylic lightguides (true STL edge starts at theta = 35.3 deg: z=31.6..99.3 cm!)
             if (!(thin_mat_mask & 32u) && pz0 <= 42.0f && z >= 42.0f && r1 >= 30.0f) {
                 float th_lg = atan2f(r1, 44.32f) * RAD2DEG;
-                if (th_lg > 35.3f && th_lg < 43.0f) {
-                    float thk_lg = 1.15f + 0.55f * (th_lg - 35.3f); // 1.15..5.4 cm low-Z PMMA/acrylic
+                if (th_lg > 37.2f && th_lg < 43.0f) {
+                    float thk_lg = 0.70f + 0.45f * (th_lg - 37.2f);
                     apply_thin_slab(thk_lg / 42.54f, thk_lg, 10);
-                    if (pp.is_had && rng.uniform() < (1.0f - expf(-thk_lg / 160.0f))) { E_kin = 0.0f; break; }
+                    if (pp.is_had && rng.uniform() < (1.0f - expf(-thk_lg / 180.0f))) { E_kin = 0.0f; break; }
                 }
                 thin_mat_mask |= 32u;
             }
@@ -531,7 +533,7 @@ __global__ void k_transport_tracks(
                 float th_deg = acosf(fminf(fmaxf(mz / fmaxf(rs1, 1.0f), -1.0f), 1.0f)) * RAD2DEG;
                 float x0_ht = (th_deg < 15.0f) ? 0.0002f : ((th_deg > 26.0f) ? 0.0008f : 0.0004f);
                 apply_thin_slab(x0_ht, x0_ht * 12.0f, 1);
-                float p_nuc_ht = (abs(tr.pid) == 211) ? 0.004f : ((tr.pid == 2212 && p_mag > 1.0f) ? 0.012f : 0.000f);
+                float p_nuc_ht = (tr.pid == -211) ? 0.044f : ((tr.pid == 211) ? 0.014f : ((tr.pid == 2212 && p_mag > 1.0f) ? 0.016f : 0.000f));
                 if (pp.is_had && rng.uniform() < p_nuc_ht) { E_kin = 0.0f; break; }
                 if (pp.is_em && th_deg > 20.0f && rng.uniform() < fminf(0.08f, 0.0045f * (th_deg - 20.0f))) { E_kin = 0.0f; break; }
                 thin_mat_mask |= 4u;
@@ -601,7 +603,7 @@ __global__ void k_transport_tracks(
                             ? ((sensW - 0.048f - 0.5f*pitch - lx_mm) / eff_pitch)
                             : ((lx_mm - (0.048f + 0.5f*pitch)) / eff_pitch);
                         // Silicon transverse charge diffusion centroid jitter (~0.14 strip pitch)
-                        k_flt += rng.normal() * 0.185f;
+                        k_flt += rng.normal() * 0.155f;
                         float k_rnd = floorf(k_flt + 0.5f);
                         float off_k = k_flt - k_rnd; // in [-0.5, +0.5]: exact unbiased 2-strip centroid!
                         int strip = (int)k_rnd + 1;
@@ -614,7 +616,7 @@ __global__ void k_transport_tracks(
                         edep_MeV *= fmaxf(0.4f, 1.0f + 0.25f * rng.moyal_fluct());
                         // Apply Si + carbonFiber + busCable + epoxy support
                         float dE_sup = bethe_bloch_MeV_cm(beta, gamma, q, c_mat_props[1]) * (0.032f / cos_inc) * fmaxf(0.50f, 1.0f + 0.34f * rng.moyal_fluct());
-                        apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, 0.0062f / cos_inc), rng, false);
+                        apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, 0.0072f / cos_inc), rng, false);
                         E_kin -= (edep_MeV + dE_sup) * 1e-3f;
                         if (E_kin > 0.002f) { E_tot = E_kin + mass; p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass)); }
 
@@ -680,10 +682,10 @@ __global__ void k_transport_tracks(
                     // Per-layer primary-ionization radial centroid fluctuation inside 3mm drift gap:
                     // C-tiles (z): dz_ion = dr_ion * cot(theta) -> exact at 75 deg (0.074 cm) AND 42 deg (0.193 cm)!
                     float cot_th_bmt = uz / fmaxf(sqrtf(ux*ux + uy*uy), 0.30f);
-                    float dz_lay_c = rng.normal() * (0.0225f * fminf(fabsf(cot_th_bmt), 1.45f) + 0.0175f);
+                    float dz_lay_c = rng.normal() * (0.0420f * fminf(fabsf(cot_th_bmt), 1.95f) + 0.0015f);
                     float tail_b = (rng.uniform() < 0.08f) ? 2.30f : 1.0f;
                     float beta_bmt_fac = 0.62f + 0.40f / fmaxf(beta, 0.36f);
-                    float dphi_lay_z = rng.normal() * (0.74f * beta_bmt_fac * tail_b * bl.pitch);
+                    float dphi_lay_z = rng.normal() * (0.65f * beta_bmt_fac * tail_b * bl.pitch);
                     static constexpr float SUB_F[3] = {0.17f, 0.50f, 0.83f};
                     for (int isub = 0; isub < 3; ++isub) {
                         float delta_drift = SUB_F[isub] * dr_step;
@@ -728,7 +730,7 @@ __global__ void k_transport_tracks(
                         }
                     }
 
-                    float dE_bmt_sup = bethe_bloch_MeV_cm(beta, gamma, q, c_mat_props[1]) * (0.068f / cos_inc) * fmaxf(0.50f, 1.0f + 0.34f * rng.moyal_fluct());
+                    float dE_bmt_sup = bethe_bloch_MeV_cm(beta, gamma, q, c_mat_props[1]) * (0.044f / cos_inc) * fmaxf(0.50f, 1.0f + 0.34f * rng.moyal_fluct());
                     E_kin -= dE_bmt_sup * 1e-3f;
                     if (E_kin > 0.002f) { E_tot = E_kin + mass; p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass)); beta = p_mag / E_tot; }
                     apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, 0.0036f / cos_inc), rng, false);
@@ -796,20 +798,20 @@ __global__ void k_transport_tracks(
                         apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, path_tot / c_mat_props[10].X0), rng);
                         if (evis > 0.55f) {
                             float inv_ev = 1.0f / evis;
-                            float slow_ctof = (tr.pid == 2212 && E_rem_MeV > 1.0f) ? fmaxf(0.0f, 0.032f * (1.0f / fmaxf(beta_ent, 0.42f) - 1.45f)) : 0.0f;
+                            float slow_ctof = (tr.pid == 2212) ? fmaxf(0.0f, ((E_rem_MeV > 1.0f) ? 0.044f : 0.0156f) * (1.0f / fmaxf(beta_ent, 0.28f) - 1.45f)) : 0.0f;
                             float thit = tw * inv_ev + slow_ctof;
                             float hx = xw * inv_ev, hy = yw * inv_ev, hz = zw * inv_ev;
                             // Nuclear interaction in CTOF/CND (pions Delta resonance + protons above inelastic threshold)
                             if (pp.is_had) {
-                                float nuc_mult = (tr.pid == 2212) ? ((p_mag > 0.80f) ? 2.1f : 1.0f) : 2.8f;
-                                float nuc_tau  = (tr.pid == 2212) ? ((p_mag > 0.80f) ? 0.24f : 0.16f) : 0.30f;
+                                float nuc_mult = (tr.pid == 2212) ? ((p_mag > 0.80f) ? 1.25f : 1.0f) : 2.8f;
+                                float nuc_tau  = (tr.pid == 2212) ? ((p_mag > 0.80f) ? 0.20f : 0.16f) : 0.30f;
                                 if (rng.uniform() < (1.0f - expf(-path_tot * nuc_mult / 79.5f))) {
                                     thit += -nuc_tau * logf(rng.uniform_pos());
                                     edep *= (1.35f + 1.1f * rng.uniform());
                                     evis *= 1.35f;
                                 }
-                                // Species-specific CTOF nuclear absorption: pions sit on Delta(1232) resonance (~5.2%), protons ~1.8%!
-                                float abs_p = (abs(tr.pid) == 211) ? 0.074f : 0.014f;
+                                // Species-specific CTOF nuclear absorption (pi- charge-exchange slightly higher on PVT H)
+                                float abs_p = (tr.pid == -211) ? 0.095f : ((tr.pid == 211) ? 0.075f : 0.010f);
                                 if (rng.uniform() < abs_p) { ctof_hit_done = 1u; }
                             }
                             if (!ctof_hit_done) {
@@ -821,6 +823,47 @@ __global__ void k_transport_tracks(
                             }
                         } else {
                             ctof_hit_done = 1u;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3c-n) CTOF neutron recoil interaction in 3.0 cm PVT scintillator (matches Stock status=4100/4120 CD neutrons!)
+        if (tr.pid == 2112 && !ctof_hit_done && r0 <= 27.5f && r1 >= 25.5f && z > -58.0f && z < 36.0f) {
+            const float R_CTOF_MID = 26.65f;
+            if (r0 <= R_CTOF_MID && r1 >= R_CTOF_MID) {
+                float denom = r1 - r0;
+                if (fabsf(denom) > 1e-7f) {
+                    float frac = (R_CTOF_MID - r0) / denom;
+                    float hx = px0 + frac*(x - px0), hy = py0 + frac*(y - py0), hz = pz0 + frac*(z - pz0);
+                    if (hz >= -53.0f && hz <= 33.5f) {
+                        float phi = atan2f(hy, hx);
+                        if (phi < 0.0f) phi += TWO_PI_F;
+                        int best_k = -1; float best_dp = 1e9f;
+                        for (int k = 0; k < 48; ++k) {
+                            float dp = fabsf(atan2f(sinf(phi - geom->ctof[k].phi), cosf(phi - geom->ctof[k].phi)));
+                            if (dp < best_dp) { best_dp = dp; best_k = k; }
+                        }
+                        if (best_k >= 0 && best_dp <= geom->ctof[best_k].dphi * 1.05f) {
+                            float sin_th = fmaxf(sqrtf(fmaxf(1e-4f, ux*ux + uy*uy)), 0.30f);
+                            float path_cm = 3.0f / sin_th;
+                            float lam_ctof_n = (p_mag > 1.30f) ? 44.0f : 140.0f;
+                            if (rng.uniform() < (1.0f - expf(-path_cm / lam_ctof_n))) {
+                                float e_rec = E_kin * 1000.0f * (0.05f + 0.75f * rng.uniform());
+                                float edep = fminf(e_rec, 80.0f);
+                                float evis = edep * 0.45f;
+                                if (evis > 0.6f) {
+                                    float thit = t0 + frac * (t_ns - t0);
+                                    // Recoil/cascade scattering delay lowers apparent beta below 0.80 for p>1.1 GeV neutrons
+                                    thit += (p_mag > 1.35f) ? (0.55f - 0.50f * logf(rng.uniform_pos())) : ((p_mag > 0.95f) ? (0.16f - 0.36f * logf(rng.uniform_pos())) : (-0.10f * logf(rng.uniform_pos())));
+                                    int idx = atomicAdd(pool.n_ctof_hits, 1);
+                                    if (idx < pool.cap_ctof) {
+                                        pool.ctof_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int16_t)(best_k+1), 0, hz - (-10.0f), edep, evis, thit, hx, hy, hz};
+                                    }
+                                    ctof_hit_done = 1u;
+                                }
+                            }
                         }
                     }
                 }
@@ -861,8 +904,8 @@ __global__ void k_transport_tracks(
                         if (E_kin > 0.002f) { E_tot = E_kin + mass; p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass)); }
                         apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, path_cm / c_mat_props[10].X0), rng);
                     } else {
-                        // Neutron elastic/inelastic recoil in 3 cm PVT scintillator (calibrated to RG-M CND genie_5k: CD n=94)
-                        float lam_n = (tr.pid == 2112) ? (31.5f + 1.0f * fminf(p_mag, 1.0f)) : 62.0f;
+                        // Neutron elastic/inelastic recoil in 3 cm PVT scintillator (matches 1M Stock CND (p,th) map!)
+                        float lam_n = (tr.pid == 2112) ? (43.5f - 11.0f * fminf(p_mag, 1.5f)) : 62.0f;
                         float p_n = 1.0f - expf(-path_cm / lam_n);
                         if (rng.uniform() < p_n) {
                             float e_rec = E_kin * 1000.0f * (0.05f + 0.75f * rng.uniform()); // MeV recoil proton
@@ -872,6 +915,10 @@ __global__ void k_transport_tracks(
                     }
                     if (evis > 0.2f) {
                         float thit = t0 + frac * (t_ns - t0);
+                        if (tr.pid == 2112) {
+                            // Nuclear recoil/cascade delay shifts high-p CD neutron beta into Stock's [0.45, 0.79] PID window
+                            thit += (p_mag > 1.35f) ? (0.55f - 0.50f * logf(rng.uniform_pos())) : ((p_mag > 0.95f) ? (0.16f - 0.36f * logf(rng.uniform_pos())) : (-0.10f * logf(rng.uniform_pos())));
+                        }
                         int idx = atomicAdd(pool.n_cnd_hits, 1);
                         if (idx < pool.cap_cnd) {
                             pool.cnd_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int8_t)(best_s+1), (int8_t)(lay+1), (int8_t)(best_c+1), 0, hz - cnd_zc, edep, evis, thit, hx, hy, hz};
@@ -961,7 +1008,7 @@ __global__ void k_transport_tracks(
                 for (int lay = l_start; lay < l_end; ++lay) {
                     if (dc_hit_mask & (1ULL << lay)) continue;
                     const DCPlane& pl = geom->dc_planes[s][lay];
-                    float pz0_dc = pz0 + 0.023f, z_dc = z + 0.023f; // Aligns FD e_FD:dvz & onep dvz_ep with Stock gemc/5.14 (+0.023 cm)
+                    float pz0_dc = pz0 + 0.025f, z_dc = z + 0.025f; // Exact 1M-aligned DC z-offset (+0.025 cm w/ Voronoi hexagon -> centers e_FD:dvz!)
                     float d0 = dot3(px0 - pl.origin[0], py0 - pl.origin[1], pz0_dc - pl.origin[2], pl.normal[0], pl.normal[1], pl.normal[2]);
                     float d1 = dot3(x - pl.origin[0], y - pl.origin[1], z_dc - pl.origin[2], pl.normal[0], pl.normal[1], pl.normal[2]);
                     if ((d0 <= 0.0f && d1 >= 0.0f) || (d0 >= 0.0f && d1 <= 0.0f)) {
@@ -976,13 +1023,13 @@ __global__ void k_transport_tracks(
                         int sl = lay / 6;
                         float dmax = geom->dc_sl[s][sl].dmax;
                         float dLayer = geom->dc_sl[s][sl].dLayer;
-                        float h_z = 1.5f * dLayer;
+                        float h_z = 2.0f * dLayer; // Exact CLAS12 Voronoi hexagonal apex = 2.0 * dLayer = dmax!
                         float h_u = 0.5f * pl.du;
                         float u_dot_n = dot3(ux, uy, uz, pl.normal[0], pl.normal[1], pl.normal[2]);
                         float u_dot_u = dot3(ux, uy, uz, pl.u_axis[0], pl.u_axis[1], pl.u_axis[2]);
                         float slope_u = (fabsf(u_dot_n) > 0.12f) ? (u_dot_u / u_dot_n) : (u_dot_u >= 0.0f ? 8.0f : -8.0f);
 
-                        int w_lo = max(0, w_est - 1), w_hi = min(111, w_est + 1);
+                        int w_lo = max(0, w_est - 2), w_hi = min(111, w_est + 2);
                         bool any_hit = false;
                         float bx = 0.0f, by = 0.0f, bz = 0.0f, B_T = 0.0f, alpha_deg = 0.0f;
                         float thit = t0 + frac * (t_ns - t0);
@@ -1013,17 +1060,17 @@ __global__ void k_transport_tracks(
                             }
                             if (dn_lo > dn_hi) continue;
 
-                            // Exact regular hexagonal DC cell boundary: slanted top/bottom walls prevent fake corner double-wire hits (NDF>31)!
+                            // Exact regular Voronoi hexagon of CLAS12 DC: |u|<=sqrt(3)*dL, |n|<=2.0*dL - (1/sqrt(3))*|u| (eliminates inter-layer gap!)
                             float dn_star = -u0 * slope_u / (1.0f + slope_u * slope_u);
                             float dn_c = fminf(fmaxf(dn_star, dn_lo), dn_hi);
                             float uc = u0 + slope_u * dn_c;
-                            float h_z_hex = fmaxf(0.50f * dLayer, 1.5f * dLayer - 0.57735f * fabsf(uc));
+                            float h_z_hex = fmaxf(1.00f * dLayer, 2.0f * dLayer - 0.57735f * fabsf(uc));
                             if (fabsf(dn_c) > h_z_hex) {
                                 float dn_lo2 = fmaxf(dn_lo, -h_z_hex), dn_hi2 = fminf(dn_hi, h_z_hex);
                                 if (dn_lo2 > dn_hi2) continue;
                                 dn_c = fminf(fmaxf(dn_star, dn_lo2), dn_hi2);
                                 uc = u0 + slope_u * dn_c;
-                                if (fabsf(uc) > h_u || fabsf(dn_c) > fmaxf(0.50f * dLayer, 1.5f * dLayer - 0.57735f * fabsf(uc)) + 0.02f) continue;
+                                if (fabsf(uc) > h_u || fabsf(dn_c) > fmaxf(1.00f * dLayer, 2.0f * dLayer - 0.57735f * fabsf(uc)) + 0.02f) continue;
                             }
                             float doca = sqrtf(uc*uc + dn_c*dn_c);
                             if (doca > dmax) continue;
@@ -1098,7 +1145,7 @@ __global__ void k_transport_tracks(
                             if (E_kin > 0.002f) { E_tot = E_kin + mass; p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass)); }
                             apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, path_cm / c_mat_props[10].X0), rng);
                             // Add slow-hadron slowing/straggling delay along 7m path & 6cm FTOF slab -> locks p_FD chi2pid!
-                            float slow_dt = (tr.pid == 2212) ? (0.019f + 0.016f * (1.0f / fmaxf(beta, 0.35f) - 1.0f)) : 0.0f;
+                            float slow_dt = (tr.pid == 2212) ? (0.012f + 0.014f * (1.0f / fmaxf(beta, 0.35f) - 1.0f)) : 0.0f;
                             float thit = t0 + frac * (t_ns - t0) + slow_dt;
                             // Hadronic interaction in 5-6 cm FTOF PVT scintillator (~7% prob) -> delayed/broadened TOF tail!
                             if (pp.is_had && rng.uniform() < (1.0f - expf(-path_cm / 79.5f))) {

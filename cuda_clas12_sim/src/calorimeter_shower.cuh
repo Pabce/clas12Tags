@@ -217,7 +217,7 @@ __global__ void k_calorimeter_showers(
         // ========== HADRON (p, pi+-, K+-, n) SHOWER & MIP ==========
         // Effective nuclear interaction length in Pb+scint sandwich: ~28 cm of thickness
         // True composite Pb/PVT reconstructable neutron interaction length in CLAS12 PCAL+ECAL (~72 cm; locks FD n=128 on genie_5k)
-        float lambda_had = (ce.pid == 2112) ? (34.6f + 49.8f / (1.0f + (ce.E_kin * ce.E_kin) / 0.40f)) : 27.0f;
+        float lambda_had = (ce.pid == 2112) ? ((ce.E_kin < 0.15f) ? (73.0f + 30.0f * (ce.E_kin / 0.15f)) : (23.0f + 102.0f / (1.0f + (ce.E_kin * ce.E_kin) / 0.16f))) : 27.0f;
         float s_int = -logf(rng.uniform_pos()) * lambda_had; // depth in cm of calorimeter material
         float mat_depth = 0.0f;
         bool interacted = false;
