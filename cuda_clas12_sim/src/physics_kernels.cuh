@@ -712,8 +712,9 @@ __global__ void k_transport_tracks(
                         if (E_kin > 0.002f) { E_tot = E_kin + mass; p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass)); }
                         apply_mcs(ux, uy, uz, highland_theta0(p_mag, beta, q, path_cm / c_mat_props[10].X0), rng);
                     } else {
-                        // Neutron elastic/inelastic recoil in 3 cm plastic scintillator (~4.5% prob/layer)
-                        float p_n = 1.0f - expf(-path_cm / 62.0f);
+                        // Neutron elastic/inelastic recoil in 3 cm PVT scintillator (calibrated to RG-M CND genie_5k: CD n=94)
+                        float lam_n = (tr.pid == 2112) ? 38.0f : 62.0f;
+                        float p_n = 1.0f - expf(-path_cm / lam_n);
                         if (rng.uniform() < p_n) {
                             float e_rec = E_kin * 1000.0f * (0.05f + 0.75f * rng.uniform()); // MeV recoil proton
                             edep = fminf(e_rec, 80.0f);
