@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
             "  --repeat R     Tile input LUND R times with unique seeds for large-N scaling (default 1)\n"
             "  --no-hipo      Skip D2H & HIPO4 write (measure pure GPU zero-copy VRAM throughput)\n"
             "  --no-truth     Skip MC::True (for @gpu-reco VRAM handoff benchmarks)\n"
+            "  --mc-cap N     Cap MC::Particle rows per event (default 10; 0 = uncapped, e.g. 50 for NGENP=50)\n"
             "  --warmup       Run 1 untimed warmup pass before timing\n",
             argv[0]);
         return 1;
@@ -39,7 +40,7 @@ int main(int argc, char** argv) {
     std::string magDir   = argv[4];
     int maxEvents = -1;
     uint64_t seedBase = 20261222ULL;
-    int n_gpus = 1, n_threads = 0, batch_size = 10000, repeat = 1;
+    int n_gpus = 1, n_threads = 0, batch_size = 10000, repeat = 1, mc_cap = 10;
     bool do_hipo = true, need_truth = true, do_warmup = false;
 
     int pos_idx = 0;
@@ -49,6 +50,7 @@ int main(int argc, char** argv) {
         else if (a == "--threads" && i + 1 < argc) n_threads = atoi(argv[++i]);
         else if (a == "--batch" && i + 1 < argc)   batch_size = atoi(argv[++i]);
         else if (a == "--repeat" && i + 1 < argc)  repeat = atoi(argv[++i]);
+        else if (a == "--mc-cap" && i + 1 < argc)  mc_cap = atoi(argv[++i]);
         else if (a == "--no-hipo")                 do_hipo = false;
         else if (a == "--no-truth")                need_truth = false;
         else if (a == "--warmup")                  do_warmup = true;
@@ -145,7 +147,7 @@ int main(int argc, char** argv) {
                 sims[0]->copyLastBatchToHost(hb, &d2h_ms);
                 sum_d2h += d2h_ms;
                 auto th0 = std::chrono::steady_clock::now();
-                hw.writeBatchParallel(lunds.data() + off, cnt, hb, off, n_threads);
+                hw.writeBatchParallel(lunds.data() + off, cnt, hb, off, n_threads, mc_cap);
                 sum_hipo += elapsed_ms(th0);
             }
             off += cnt;
@@ -192,7 +194,7 @@ int main(int argc, char** argv) {
                         sims[g]->copyLastBatchToHost(hb, &d2h_ms);
                         gpu_d2h[g] += d2h_ms;
                         auto tp0 = std::chrono::steady_clock::now();
-                        hw.buildChunkRecords(lunds.data() + off, cnt, hb, off, thr_per_gpu, gpu_recs[g]);
+                        hw.buildChunkRecords(lunds.data() + off, cnt, hb, off, thr_per_gpu, gpu_recs[g], mc_cap);
                         gpu_pack[g] += elapsed_ms(tp0);
                     }
                     off += cnt;

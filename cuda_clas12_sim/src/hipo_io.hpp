@@ -254,7 +254,8 @@ struct ParallelMchipoWriter {
         const HostEventBatch& hb,
         int event_id_offset,
         int n_threads,
-        std::vector<BuiltRecord>& out_records) const
+        std::vector<BuiltRecord>& out_records,
+        int mc_cap = 10) const
     {
         if (n_events <= 0) return;
         if (n_threads <= 0) n_threads = std::max(1, (int)std::thread::hardware_concurrency());
@@ -394,8 +395,8 @@ struct ParallelMchipoWriter {
                     }
                     outEv.addStructure(bLund);
 
-                    // GEMC caps MC::Particle at NGENP=10 active particles
-                    int n_part_out = std::min(n_act, 10);
+                    // GEMC NGENP cap: mc_cap > 0 caps at mc_cap (default 10), mc_cap <= 0 is uncapped!
+                    int n_part_out = (mc_cap > 0) ? std::min(n_act, mc_cap) : n_act;
                     bPart.setRows(n_part_out);
                     int r_p = 0;
                     for (const auto& lp : le.parts) {
@@ -438,7 +439,8 @@ struct ParallelMchipoWriter {
                                 const TruthRowHost* trs = slices[d].rows + slices[d].base;
                                 for (int k = 0; k < slices[d].cnt; ++k, ++row) {
                                     const TruthRowHost& trw = trs[k];
-                                    int ot = (trw.otid >= 1 && trw.otid <= 10) ? trw.otid : 1;
+                                    int ot_max = (mc_cap > 0) ? mc_cap : std::max(1, n_part_out);
+                                    int ot = (trw.otid >= 1 && trw.otid <= ot_max) ? trw.otid : 1;
                                     // Schema cols: 0=detector,1=pid,2=mpid,3=tid,4=mtid,5=otid,6=trackE,7=totEdep,
                                     // 8=avgX,9=avgY,10=avgZ,...,23=avgT,24=nsteps,25=procID,26=hitn
                                     bTrue.putByte(0, row, det);
@@ -543,10 +545,11 @@ struct ParallelMchipoWriter {
         int n_events,
         const HostEventBatch& hb,
         int event_id_offset = 0,
-        int n_threads = 0)
+        int n_threads = 0,
+        int mc_cap = 10)
     {
         std::vector<BuiltRecord> recs;
-        buildChunkRecords(lunds, n_events, hb, event_id_offset, n_threads, recs);
+        buildChunkRecords(lunds, n_events, hb, event_id_offset, n_threads, recs, mc_cap);
         for (const auto& rec : recs) writePrebuiltRecord(rec);
     }
 
