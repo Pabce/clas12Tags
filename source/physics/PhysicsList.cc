@@ -412,7 +412,7 @@ void PhysicsList::cookPhysics()
 
 	{
 		const char* gf = std::getenv("WARP_GFLASH");
-		const bool gfOn = (std::getenv("WARP_STOCK_GFLASH") == nullptr) && (!gf || std::atoi(gf) > 0);
+		const bool gfOn = (std::getenv("WARP_STOCK_GFLASH") == nullptr) && (gf && std::atoi(gf) > 0);
 		if (gfOn) {
 			G4FastSimulationPhysics* fastSim = new G4FastSimulationPhysics("WarpFastSim");
 			fastSim->ActivateFastSimulation("e-");

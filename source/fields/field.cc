@@ -73,11 +73,11 @@ void gfield::create_MFM()
 		if (!stockStepper) {
 			useStepper = "G4DormandPrince745";
 			if (const char* e = std::getenv("WARP_STEPPER")) useStepper = e;
-			useMinStep = 0.05 * mm;
+			useMinStep = 0.01 * mm;
 			if (const char* e = std::getenv("WARP_MIN_STEP")) useMinStep = std::atof(e) * mm;
-			useDeltaOneStep = 0.05 * mm;
+			useDeltaOneStep = 0.01 * mm;
 			if (const char* e = std::getenv("WARP_DELTA_ONE_STEP")) useDeltaOneStep = std::atof(e) * mm;
-			useDeltaIntersect = 0.02 * mm;
+			useDeltaIntersect = 0.001 * mm;
 			if (const char* e = std::getenv("WARP_DELTA_INTERSECT")) useDeltaIntersect = std::atof(e) * mm;
 			useDeltaChord = 0.25 * mm;
 			if (const char* e = std::getenv("WARP_DELTA_CHORD")) useDeltaChord = std::atof(e) * mm;

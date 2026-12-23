@@ -41,8 +41,8 @@ public:
 		// Physics-calibrated Grindhammer-Peters parameters for CLAS12 PCAL + ECAL (Pb/Scintillator)
 		// All env-tunable for rapid calibration sweeps!
 		eMinMeV_       = envDouble("WARP_GFLASH_EMIN_MEV", 5.0);
-		fSampPcal_     = envDouble("WARP_GFLASH_FSAMP_PCAL", 0.276);
-		fSampEc_       = envDouble("WARP_GFLASH_FSAMP_EC",   0.272);
+		fSampPcal_     = envDouble("WARP_GFLASH_FSAMP_PCAL", 0.272);
+		fSampEc_       = envDouble("WARP_GFLASH_FSAMP_EC",   0.269);
 		x0PerPcalLay_  = envDouble("WARP_GFLASH_X0_PCAL",    0.446);  // 2.15mm Pb + 10mm scint + 0.5mm TiO2
 		x0PerEcLay_    = envDouble("WARP_GFLASH_X0_EC",      0.448);  // 2.381mm Pb + 10mm scint
 		tPcalFront_    = envDouble("WARP_GFLASH_T_PFRONT",   0.235);  // 4.0mm SS + foam
@@ -50,13 +50,13 @@ public:
 		tEcFront_      = envDouble("WARP_GFLASH_T_EFRONT",   0.195);  // 3.175mm SS + foam
 		ecEffMeV_      = envDouble("WARP_GFLASH_EC_MEV",     14.0);    // composite Pb/scint critical energy
 		zEff_          = envDouble("WARP_GFLASH_ZEFF",       65.0);
-		rmPcalMm_      = envDouble("WARP_GFLASH_RM_PCAL_MM", 32.0);
-		rmEcMm_        = envDouble("WARP_GFLASH_RM_EC_MM",   30.0);
+		rmPcalMm_      = envDouble("WARP_GFLASH_RM_PCAL_MM", 24.0);
+		rmEcMm_        = envDouble("WARP_GFLASH_RM_EC_MM",   24.0);
 		tShiftE_       = envDouble("WARP_GFLASH_TSHIFT_E",  -1.18);   // T_mean = ln(y) + tShift
 		tShiftG_       = envDouble("WARP_GFLASH_TSHIFT_G",  -0.90);   // after explicit conversion depth t_conv
 		fanoMeV_       = envDouble("WARP_GFLASH_FANO_MEV",   0.80);    // per-layer sampling fluctuation scale
 		fluctScale_    = envDouble("WARP_GFLASH_FLUCT",      1.00);    // shower-to-shower (lnT, lnA) scale
-		rimMarginMm_   = envDouble("WARP_GFLASH_RIM_MM",   150.0);    // fall back to exact G4 within 15cm of PCAL/EC lateral rim
+		rimMarginMm_   = envDouble("WARP_GFLASH_RIM_MM",   200.0);    // fall back to exact G4 within 15cm of PCAL/EC lateral rim
 
 		std::cout << "  > [WarpGFlash] WarpEcalFastSimModel active: Emin=" << eMinMeV_
 		          << " MeV, fSamp(PCAL/EC)=" << fSampPcal_ << "/" << fSampEc_

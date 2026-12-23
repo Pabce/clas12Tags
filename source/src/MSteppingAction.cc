@@ -33,7 +33,7 @@ static bool isDeadShieldVolumeName(const std::string& n) {
 		"Shield4", "Shield5", "Shield6", "Shield7",
 		"shell1", "shell2", "shell3", "shell4", "shell5", "shell6",
 		"coil1", "coil2", "coil3", "coil4", "coil5", "coil6",
-		"solenoid", "nut1", "nut2", "nut3", "nut4", "nut5", "nut6", "nut7", "nut8", "nut9",
+		"nut1", "nut2", "nut3", "nut4", "nut5", "nut6", "nut7", "nut8", "nut9",
 		"adjuster1", "adjuster2", "adjuster3"
 	};
 	if (n == "apex") return true;
@@ -52,7 +52,7 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 		gammaDef      = G4Gamma::GammaDefinition();
 		neutronDef    = G4Neutron::NeutronDefinition();
 		nKillEnabled  = (std::getenv("WARP_STOCK_NKILL") == nullptr);
-		neutronEmin   = (std::getenv("WARP_NEUTRON_EMIN_MEV") ? std::atof(std::getenv("WARP_NEUTRON_EMIN_MEV")) : 0.05) * CLHEP::MeV;
+		neutronEmin   = (std::getenv("WARP_NEUTRON_EMIN_MEV") ? std::atof(std::getenv("WARP_NEUTRON_EMIN_MEV")) : 0.0) * CLHEP::MeV;
 		maxTimeNs     = (std::getenv("WARP_MAX_TIME_NS") ? std::atof(std::getenv("WARP_MAX_TIME_NS")) : 400.0) * CLHEP::ns;
 		for (G4LogicalVolume* lv : *G4LogicalVolumeStore::GetInstance()) {
 			if (!lv) continue;

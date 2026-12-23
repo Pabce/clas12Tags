@@ -653,8 +653,6 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
                 if (itr->first == "ecal") {
                     if (const char* ecut = std::getenv("WARP_ECAL_CUT_MM")) {
                         productionThreshold = std::atof(ecut) * mm;
-                    } else if (std::getenv("WARP_STOCK_WAVE2E") == nullptr) {
-                        productionThreshold = 5.0 * mm;
                     }
                 }
                 if (fastmcMode > 0) productionThreshold = 5000;
@@ -663,7 +661,7 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
                     itr->second->SDID.prodThreshold = productionThreshold;
                 }
                 const bool dedupRegions = (std::getenv("WARP_STOCK_REGIONS") == nullptr);
-                const char* gfEnv = std::getenv("WARP_GFLASH"); const bool gflashOn = (std::getenv("WARP_STOCK_GFLASH") == nullptr) && (!gfEnv || std::atoi(gfEnv) > 0);
+                const char* gfEnv = std::getenv("WARP_GFLASH"); const bool gflashOn = (std::getenv("WARP_STOCK_GFLASH") == nullptr) && (gfEnv && std::atoi(gfEnv) > 0);
                 string regionName;
                 if (gflashOn && itr->first == "ecal" &&
                     (volumes[i].rfind("pcal_s", 0) == 0 || volumes[i].rfind("ec_s", 0) == 0)) {
@@ -689,13 +687,14 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
     }
 
     const char* gfEnv2 = std::getenv("WARP_GFLASH");
-    if ((std::getenv("WARP_STOCK_GFLASH") == nullptr) && (!gfEnv2 || std::atoi(gfEnv2) > 0)) {
+    if ((std::getenv("WARP_STOCK_GFLASH") == nullptr) && (gfEnv2 && std::atoi(gfEnv2) > 0)) {
         auto itS = SeDe_Map.find("ecal");
         if (itS != SeDe_Map.end() && itS->second) {
             if (SeRe_Map.find("warp_ecal_fastsim") == SeRe_Map.end()) {
                 SeRe_Map["warp_ecal_fastsim"] = new G4Region("warp_ecal_fastsim");
                 SePC_Map["warp_ecal_fastsim"] = new G4ProductionCuts;
-                SePC_Map["warp_ecal_fastsim"]->SetProductionCut(5.0 * mm);
+                double gfCutMm = std::getenv("WARP_ECAL_CUT_MM") ? std::atof(std::getenv("WARP_ECAL_CUT_MM")) : 1.0;
+                SePC_Map["warp_ecal_fastsim"]->SetProductionCut(gfCutMm * mm);
                 SeRe_Map["warp_ecal_fastsim"]->SetProductionCuts(SePC_Map["warp_ecal_fastsim"]);
             }
             G4Region* gfReg = SeRe_Map["warp_ecal_fastsim"];
@@ -761,7 +760,7 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
 
 
         if (f == volumesWithProdCuts.size() - 1 && (wave2eDeadOn || std::getenv("WARP_DEAD_CUT_MM") != nullptr)) {
-            const char* extraDead[] = {"coil1","coil2","coil3","coil4","coil5","coil6","solenoid","Hub001","DSShieldFlange","htccCone","htccMollerCone","htccMollerConeExt"};
+            const char* extraDead[] = {"coil1","coil2","coil3","coil4","coil5","coil6","Hub001","DSShieldFlange","htccCone","htccMollerCone","htccMollerConeExt"};
             for (const char* dn : extraDead) {
                 detector dv = findDetector(dn);
                 if (dv.name != "notfound" && dv.GetLogical() != nullptr) {
