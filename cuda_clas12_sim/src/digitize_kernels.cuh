@@ -142,16 +142,19 @@ __global__ void k_digitize_dc(
         float ddEff = 1.18f * slc.iScale * (slc.P1 / powf(X*X + slc.P2, 2.0f) + slc.P3 / powf((1.0f - X) + slc.P4, 2.0f));
         if (rng.uniform() < ddEff) continue;
 
-        // Exact GEMC 5.14 dc_hitprocess.cc time smearing (zero zigzag offset; 12 um step jitter + 1.0% delta-ray tail)
+        // Exact GEMC 5.14 dc_hitprocess.cc time smearing (+ secondary curling/backscatter late-time tail!)
+        bool is_sec_hit = (best.beta < 0.0f);
         float doca_eff = fminf(fmaxf(best.doca + rng.normal() * 0.0012f, 0.0f), slc.dmax);
-        bool is_delta = (rng.uniform() < 0.010f);
+        bool is_delta = (!is_sec_hit) && (rng.uniform() < 0.010f);
         if (is_delta) doca_eff *= rng.uniform();
         float t_unsmeared = dc_calc_time(doca_eff, slc, best.alpha_deg, best.B_tesla);
         float Xc = fminf(X, 1.0f);
         float doca_smear_cm = 0.900f * (slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc);
         float dt_sigma = doca_smear_cm / fmaxf(slc.v0, 1e-5f);
         float dt_rand = fabsf(rng.normal() * dt_sigma) * (is_delta ? 1.40f : 1.0f);
-        float t_smeared = t_unsmeared + dt_rand + dw.t0;
+        // Secondary curling/backscatter electrons carry extra flight delay (-best.beta encodes delay_ns!)
+        float dt_sec = is_sec_hit ? fminf(-best.beta, 450.0f) : 0.0f;
+        float t_smeared = t_unsmeared + dt_rand + dt_sec + dw.t0;
         int tdc = (int)t_smeared;
         if (tdc < 0) tdc = 0;
 
@@ -216,8 +219,8 @@ __global__ void k_digitize_ftof(
         float inv_e = 1.0f / etot;
         float t_avg = tw * inv_e, x_avg = xw * inv_e;
         // Physical FTOF 5 cm BC408 hadronic nuclear interaction / secondary late-time tail (matches Stock p_fd_chi2 & dvz_fd!)
-        if ((best_pid == 2212 || abs(best_pid) == 211) && rng.uniform() < 0.050f) {
-            t_avg += -0.48f * logf(rng.uniform_pos());
+        if ((best_pid == 2212 || abs(best_pid) == 211) && rng.uniform() < 0.068f) {
+            t_avg += -0.52f * logf(rng.uniform_pos());
         }
         TruthRow trw = {best_pid, best_tid, best_otid, edep_tot, pxw * inv_e, pyw * inv_e, pzw * inv_e, t_avg};
 
@@ -554,7 +557,8 @@ __global__ void k_digitize_ctof(
                 adc = ene * cMIP / 6.0f / fmaxf(gain, 1e-4f);
                 float veff = (side == 0) ? pad.veff_U : pad.veff_D;
                 float tU = t_avg + d / fmaxf(veff, 5.0f) + (1.0f - 2.0f * side) * pad.toff_UD * 0.5f - pad.toff_rf - pad.toff_p2p;
-                time_ns = tU + rng.normal() * (1.41421356f * pad.tres);
+                float ctof_tail = (rng.uniform() < 0.016f) ? (rng.normal() * 0.30f) : 0.0f;
+                time_ns = tU + rng.normal() * (1.47f * pad.tres) + ctof_tail;
             }
             float fadc_off = (side == 0) ? pad.fadc_off_U : pad.fadc_off_D;
             float tdcconv = (side == 0) ? pad.tdcconv_U : pad.tdcconv_D;

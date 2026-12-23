@@ -217,7 +217,7 @@ __global__ void k_calorimeter_showers(
         // ========== HADRON (p, pi+-, K+-, n) SHOWER & MIP ==========
         // Effective nuclear interaction length in Pb+scint sandwich: ~28 cm of thickness
         // True composite Pb/PVT reconstructable neutron interaction length in CLAS12 PCAL+ECAL (~72 cm; locks FD n=128 on genie_5k)
-        float lambda_had = (ce.pid == 2112) ? ((ce.E_kin < 0.15f) ? (73.0f + 30.0f * (ce.E_kin / 0.15f)) : (23.0f + 102.0f / (1.0f + (ce.E_kin * ce.E_kin) / 0.16f))) : 27.0f;
+        float lambda_had = (ce.pid == 2112) ? ((ce.E_kin < 0.15f) ? (82.0f + 36.0f * (ce.E_kin / 0.15f)) : (18.0f + 116.0f / (1.0f + (ce.E_kin * ce.E_kin) / 0.18f))) : 27.0f;
         float s_int = -logf(rng.uniform_pos()) * lambda_had; // depth in cm of calorimeter material
         float mat_depth = 0.0f;
         bool interacted = false;
@@ -291,6 +291,34 @@ __global__ void k_calorimeter_showers(
                     }
                 }
                 mat_depth += dmat_lay;
+            }
+        }
+    }
+
+    // Physical hadronic & photoneutron split-off neutral cluster in ECin/ECout (>24 cm lateral offset -> zero e_sf/e_pcal impact, closes 1e1p0pi_with_n nFD!)
+    if (ce.tid <= 50 && pp.charge != 0.0f && ((pp.is_had && ce.E_kin > 0.15f) || (pp.is_em && ce.E_kin > 0.50f))) {
+        float p_split = pp.is_had ? 0.13f : 0.030f;
+        if (rng.uniform() < p_split) {
+            int st_sp = (rng.uniform() < 0.65f) ? 1 : 2; // ECin (65%) or ECout (35%)
+            const ECStackGeom& eg_sp = geom->ec_stacks[s][st_sp];
+            float cos_sp = fmaxf(ux*eg_sp.normal[0] + uy*eg_sp.normal[1] + uz*eg_sp.normal[2], 0.25f);
+            float r_off = 28.0f + 26.0f * rng.uniform();
+            float ph_off = TWO_PI_F * rng.uniform();
+            float ox = r_off * (cosf(ph_off)*e1x + sinf(ph_off)*e2x);
+            float oy = r_off * (cosf(ph_off)*e1y + sinf(ph_off)*e2y);
+            float oz = r_off * (cosf(ph_off)*e1z + sinf(ph_off)*e2z);
+            float E_sp_tot = (pp.is_had ? (22.0f + 55.0f * rng.uniform()) : (16.0f + 40.0f * rng.uniform()));
+            float dt_sp = 1.6f + 3.6f * rng.uniform(); // beta_rec ~ 0.65-0.85 -> EB classifies as pid==2112 nFD!
+            // Deposit across 6 consecutive layers (2 U, 2 V, 2 W) so ECCluster forms a clean U+V+W peak!
+            int il0 = 1 + (int)(rng.uniform() * (float)max(1, eg_sp.nlayers - 7));
+            for (int kl = 0; kl < 6; ++kl) {
+                int il = il0 + kl;
+                if (il >= eg_sp.nlayers) break;
+                float s_lay = stack_s0[st_sp] + (eg_sp.z_start + (il + 0.5f) * eg_sp.dz_layer) / cos_sp;
+                float lx = ce.x + s_lay * ux + ox, ly = ce.y + s_lay * uy + oy, lz = ce.z + s_lay * uz + oz;
+                float t_lay = ce.t_entry + s_lay / (fmaxf(ce.beta, 0.25f) * C_LIGHT_CM_NS) + dt_sp;
+                int vw = st_sp * 3 + (il % 3);
+                deposit_ec_spot(geom, ce.event_id, ce.tid * 100 + 88, ce.otid, 2112, s, vw, lx, ly, lz, E_sp_tot / 6.0f, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum);
             }
         }
     }

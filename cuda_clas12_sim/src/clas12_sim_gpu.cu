@@ -413,15 +413,15 @@ struct Clas12GpuSimulator::Impl {
         CUDA_CHECK(cudaMalloc(&d_n_gen2, 4));
         bytes += (size_t)3 * cap_tracks * sizeof(SimTrack) + 8;
 
-        pool.cap_dc   = max_events * 120;
+        pool.cap_dc   = max_events * 180;
         pool.cap_ftof = max_events * 16;
-        pool.cap_ec   = max_events * 140;
-        pool.cap_calo = max_events * 8;
+        pool.cap_ec   = max_events * 160;
+        pool.cap_calo = max_events * 12;
         pool.cap_htcc = max_events * 8;
         pool.cap_bst  = max_events * 28;
         pool.cap_bmt  = max_events * 100;
-        pool.cap_ctof = max_events * 8;
-        pool.cap_cnd  = max_events * 12;
+        pool.cap_ctof = max_events * 14;
+        pool.cap_cnd  = max_events * 24;
 
         auto allocPool = [&](auto*& arr, int*& cnt, int cap) {
             CUDA_CHECK(cudaMalloc(&arr, (size_t)cap * sizeof(*arr)));
