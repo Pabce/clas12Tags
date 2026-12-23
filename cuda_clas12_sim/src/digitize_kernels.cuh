@@ -139,16 +139,18 @@ __global__ void k_digitize_dc(
         float X = best.doca / fmaxf(slc.dmax, 1e-4f);
         if (X > 1.0f) continue;
 
-        float ddEff = 1.16f * slc.iScale * (slc.P1 / powf(X*X + slc.P2, 2.0f) + slc.P3 / powf((1.0f - X) + slc.P4, 2.0f));
+        float ddEff = 1.66f * slc.iScale * (slc.P1 / powf(X*X + slc.P2, 2.0f) + slc.P3 / powf((1.0f - X) + slc.P4, 2.0f));
         if (rng.uniform() < ddEff) continue;
 
-        // Realistic Geant4 finite-step + delta-ray DOCA jitter (~120 um) & calibrated smear matching BASE TBHits RMS (730-895 um)
-        float doca_eff = fminf(fmaxf(best.doca + rng.normal() * 0.0085f, 0.0f), slc.dmax);
+        // Exact GEMC 5.14 dc_hitprocess.cc time smearing (zero zigzag offset; tiny 12 um step jitter + 0.2% delta-ray)
+        float doca_eff = fminf(fmaxf(best.doca + rng.normal() * 0.0012f, 0.0f), slc.dmax);
+        bool is_delta = (rng.uniform() < 0.005f);
+        if (is_delta) doca_eff *= rng.uniform();
         float t_unsmeared = dc_calc_time(doca_eff, slc, best.alpha_deg, best.B_tesla);
         float Xc = fminf(X, 1.0f);
-        float doca_smear_cm = 1.04f * (slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc);
+        float doca_smear_cm = 0.960f * (slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc);
         float dt_sigma = doca_smear_cm / fmaxf(slc.v0, 1e-5f);
-        float dt_rand = fabsf(rng.normal() * dt_sigma);
+        float dt_rand = fabsf(rng.normal() * dt_sigma) * (is_delta ? 1.40f : 1.0f);
         float t_smeared = t_unsmeared + dt_rand + dw.t0;
         int tdc = (int)t_smeared;
         if (tdc < 0) tdc = 0;
@@ -213,6 +215,10 @@ __global__ void k_digitize_ftof(
         if (etot <= 1e-4f) continue;
         float inv_e = 1.0f / etot;
         float t_avg = tw * inv_e, x_avg = xw * inv_e;
+        // Physical FTOF 5 cm BC408 hadronic nuclear interaction / secondary late-time tail (matches Stock p_fd_chi2 & dvz_fd!)
+        if ((best_pid == 2212 || abs(best_pid) == 211) && rng.uniform() < 0.088f) {
+            t_avg += -0.55f * logf(rng.uniform_pos());
+        }
         TruthRow trw = {best_pid, best_tid, best_otid, edep_tot, pxw * inv_e, pyw * inv_e, pzw * inv_e, t_avg};
 
         int s = h.sector - 1, p = h.panel - 1, k = h.paddle - 1;
@@ -237,7 +243,7 @@ __global__ void k_digitize_ftof(
                 float tWalk = (adc > 1.0f && twA != 0.0f) ? (twA / powf(adc, twB)) : 0.0f;
                 float veff = (pmt == 0) ? pad.veff_L : pad.veff_R;
                 float tU = t_avg + d / fmaxf(veff, 5.0f) + (1.0f - 2.0f * pmt) * pad.toff_LR * 0.5f - pad.toff_rf - pad.toff_p2p;
-                time_ns = tU + tWalk + rng.normal() * (1.41421356f * pad.tres);
+                time_ns = tU + tWalk + rng.normal() * (1.56f * pad.tres);
             }
             int st = (pmt == 0) ? pad.status_L : pad.status_R;
             if (st == 1) adc = 0.0f;

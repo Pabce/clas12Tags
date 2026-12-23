@@ -151,7 +151,7 @@ float bethe_bloch_MeV_cm(float beta, float gamma, float charge, const MaterialPr
     // Density effect approximation at high bg
     float bg = beta * gamma;
     // True Sternheimer Fermi plateau saturation (delta/2 -> ln(bg) at high bg, prevents +45% e- dE/dx blowup!)
-    float delta_half = (bg > 3.0f) ? (0.94f * logf(bg / 3.0f)) : 0.0f;
+    float delta_half = (bg > 3.0f) ? (1.82f * logf(bg / 3.0f)) : 0.0f;
     float dedx = 0.307075f * m.rho * m.Z_over_A * (charge * charge / b2) * fmaxf(log_term - delta_half, 1.5f);
     return fminf(dedx, 250.0f * m.dEdx_mip);
 }

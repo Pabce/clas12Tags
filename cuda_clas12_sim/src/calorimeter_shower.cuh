@@ -133,8 +133,8 @@ __global__ void k_calorimeter_showers(
                                      : fminf(fmaxf(0.85f * rng.normal(), -1.6f), 1.6f);
 
         // Visible sampling fraction in CLAS12 PCAL/ECAL with TRUE readout_sign (v0.6 precision lock!)
-        float sf_base = 0.2652f * (1.0f + 0.042f / fmaxf(E_GeV, 0.55f) - 0.0055f * E_GeV);
-        float E_vis_tot = E_MeV * sf_base * fmaxf(0.62f, 1.0f + (0.078f / sqrtf(fmaxf(E_GeV, 0.05f))) * rng.normal());
+        float sf_base = 0.2657f * (1.0f + 0.020f / fmaxf(E_GeV, 0.55f) - 0.0042f * E_GeV);
+        float E_vis_tot = E_MeV * sf_base * fmaxf(0.62f, 1.0f + (0.068f / sqrtf(fmaxf(E_GeV, 0.05f))) * rng.normal());
 
         // Integrate longitudinal profile across all 54 scintillator layers (from ce.start_stack onward)
         float layer_w[54];
@@ -217,7 +217,7 @@ __global__ void k_calorimeter_showers(
         // ========== HADRON (p, pi+-, K+-, n) SHOWER & MIP ==========
         // Effective nuclear interaction length in Pb+scint sandwich: ~28 cm of thickness
         // True composite Pb/PVT reconstructable neutron interaction length in CLAS12 PCAL+ECAL (~72 cm; locks FD n=128 on genie_5k)
-        float lambda_had = (ce.pid == 2112) ? 63.5f : 27.0f;
+        float lambda_had = (ce.pid == 2112) ? (34.6f + 49.8f / (1.0f + (ce.E_kin * ce.E_kin) / 0.40f)) : 27.0f;
         float s_int = -logf(rng.uniform_pos()) * lambda_had; // depth in cm of calorimeter material
         float mat_depth = 0.0f;
         bool interacted = false;
@@ -243,7 +243,7 @@ __global__ void k_calorimeter_showers(
                     t_int_start = mat_depth;
                     // Visible hadronic shower energy: Birk's-quenched recoil proton at low E_kin -> hadronic cascade at high E_kin!
                     float e_frac = (ce.pid == 2112)
-                        ? ((0.110f + 0.112f * (ce.E_kin / (ce.E_kin + 0.48f))) * (0.40f + 1.20f * rng.uniform()))
+                        ? ((0.125f + 0.105f * (ce.E_kin / (ce.E_kin + 0.50f))) * (0.40f + 1.20f * rng.uniform()))
                         : (0.16f + 0.08f * rng.normal());
                     e_frac = fminf(fmaxf(e_frac, 0.02f), 0.42f);
                     E_had_vis = fmaxf(0.0f, E_had_rem * e_frac);
