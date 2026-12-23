@@ -53,7 +53,7 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 		neutronDef    = G4Neutron::NeutronDefinition();
 		nKillEnabled  = (std::getenv("WARP_STOCK_NKILL") == nullptr);
 		neutronEmin   = (std::getenv("WARP_NEUTRON_EMIN_MEV") ? std::atof(std::getenv("WARP_NEUTRON_EMIN_MEV")) : 0.0) * CLHEP::MeV;
-		maxTimeNs     = (std::getenv("WARP_MAX_TIME_NS") ? std::atof(std::getenv("WARP_MAX_TIME_NS")) : 400.0) * CLHEP::ns;
+		maxTimeNs     = (std::getenv("WARP_MAX_TIME_NS") ? std::atof(std::getenv("WARP_MAX_TIME_NS")) : 1000.0) * CLHEP::ns;
 		for (G4LogicalVolume* lv : *G4LogicalVolumeStore::GetInstance()) {
 			if (!lv) continue;
 			if (lv->GetName() == "root") rootLV = lv;

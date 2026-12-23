@@ -272,10 +272,12 @@ void MDetectorConstruction::isSensitive(detector detect) {
         double maxStepUse = SeDe_Map[sensi]->SDID.maxStep;
         const bool wave2eOn = (std::getenv("WARP_STOCK_WAVE2E") == nullptr);
         if (sensi == "dc") {
-            // Paired with exact analytical point-to-segment DOCA in dc_hitprocess.cc (disable via WARP_STOCK_DC_DOCA=1 or WARP_STOCK_WAVE2E=1)
+            // v2.2 Precision-Zero default: keep exact stock DC maxStep & discrete DOCA (opt-in WARP_DC_SEG_DOCA=1 or WARP_DC_MAXSTEP_MM=...)
+            const char* segEnv = std::getenv("WARP_DC_SEG_DOCA");
+            const bool segDocaOn = (std::getenv("WARP_STOCK_DC_DOCA") == nullptr) && (segEnv && std::atoi(segEnv) > 0);
             if (const char* dcms = std::getenv("WARP_DC_MAXSTEP_MM")) {
                 maxStepUse = std::atof(dcms) * mm;
-            } else if (wave2eOn && std::getenv("WARP_STOCK_DC_DOCA") == nullptr) {
+            } else if (wave2eOn && segDocaOn) {
                 maxStepUse = 2.2 * mm;
             }
         } else if (sensi == "ecal") {

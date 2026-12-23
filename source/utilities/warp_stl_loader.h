@@ -43,6 +43,7 @@ inline std::string warp_resolve_cad_path(const std::string& filename, bool& used
     size_t pos = filename.find(marker);
     if (pos == std::string::npos) return filename;
     std::string rel = filename.substr(pos + marker.size());
+    if (rel.rfind("targets/", 0) == 0) return filename;
     std::string cand = cacheDir + "/" + rel;
     if (warp_file_exists(cand)) {
         usedCache = true;

@@ -313,7 +313,8 @@ map<string, double> dc_HitProcess :: integrateDgt(MHit* aHit, int hitn)
 	
 	G4ThreeVector rotated_vector;
 	
-	static const bool warpSegDoca = (std::getenv("WARP_STOCK_DC_DOCA") == nullptr);
+	static const bool warpSegDoca = (std::getenv("WARP_STOCK_DC_DOCA") == nullptr) &&
+	                                (std::getenv("WARP_DC_SEG_DOCA") != nullptr && std::atoi(std::getenv("WARP_DC_SEG_DOCA")) > 0);
 	bool hasPrevSame = false;
 	double prevY = 0.0, prevZ = 0.0;
 	for(unsigned int s=0; s<nsteps; s++)

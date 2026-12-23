@@ -62,7 +62,10 @@ void gfield::create_MFM()
 		MFM->SetDeltaIntersection(0.01 * mm);
 	} else if(format == "bc12map") {
 		fFactory->loadFieldMap(bc12map, verbosity);
-		const bool stockStepper = (std::getenv("WARP_STOCK_STEPPER") != nullptr);
+		const char* fastStepEnv = std::getenv("WARP_FAST_STEPPER");
+		const bool useFastStepper = (std::getenv("WARP_STOCK_STEPPER") == nullptr) &&
+		                            ((fastStepEnv && std::atoi(fastStepEnv) > 0) || std::getenv("WARP_STEPPER") != nullptr);
+		const bool stockStepper = !useFastStepper;
 		string useStepper = integration;
 		double useMinStep = minStep;
 		double useDeltaOneStep = 0.01 * mm;
@@ -70,7 +73,7 @@ void gfield::create_MFM()
 		double useDeltaChord = 0.25 * mm;
 		double minEps = 0.1;
 		double maxEps = 1.0;
-		if (!stockStepper) {
+		if (useFastStepper) {
 			useStepper = "G4DormandPrince745";
 			if (const char* e = std::getenv("WARP_STEPPER")) useStepper = e;
 			useMinStep = 0.01 * mm;
