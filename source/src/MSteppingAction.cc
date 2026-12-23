@@ -52,8 +52,8 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 		gammaDef      = G4Gamma::GammaDefinition();
 		neutronDef    = G4Neutron::NeutronDefinition();
 		nKillEnabled  = (std::getenv("WARP_STOCK_NKILL") == nullptr);
-		neutronEmin   = (std::getenv("WARP_NEUTRON_EMIN_MEV") ? std::atof(std::getenv("WARP_NEUTRON_EMIN_MEV")) : 1.0) * CLHEP::MeV;
-		maxTimeNs     = (std::getenv("WARP_MAX_TIME_NS") ? std::atof(std::getenv("WARP_MAX_TIME_NS")) : 250.0) * CLHEP::ns;
+		neutronEmin   = (std::getenv("WARP_NEUTRON_EMIN_MEV") ? std::atof(std::getenv("WARP_NEUTRON_EMIN_MEV")) : 0.05) * CLHEP::MeV;
+		maxTimeNs     = (std::getenv("WARP_MAX_TIME_NS") ? std::atof(std::getenv("WARP_MAX_TIME_NS")) : 400.0) * CLHEP::ns;
 		for (G4LogicalVolume* lv : *G4LogicalVolumeStore::GetInstance()) {
 			if (!lv) continue;
 			if (lv->GetName() == "root") rootLV = lv;
@@ -157,15 +157,15 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 				return;
 			}
 		} else if (def == eMinusDef || def == ePlusDef || def == gammaDef) {
-			if (__builtin_expect(track->GetGlobalTime() > maxTimeNs, 0) ||
-			    __builtin_expect(track->GetCurrentStepNumber() > 150 && ke < 2.0 * CLHEP::MeV, 0)) {
+			if (__builtin_expect(track->GetGlobalTime() > maxTimeNs, 0)) {
 				track->SetTrackStatus(fStopAndKill);
 				return;
 			}
-			if (def != gammaDef && ke < 0.5 * CLHEP::MeV) {
+			if (ke < 2.0 * CLHEP::MeV) {
 				auto* pv = aStep->GetPreStepPoint()->GetPhysicalVolume();
 				auto* lv = pv ? pv->GetLogicalVolume() : nullptr;
-				if (lv == rootLV || lv == htccLV) {
+				if ((lv == rootLV || lv == htccLV) &&
+				    ((def != gammaDef && ke < 0.5 * CLHEP::MeV) || track->GetCurrentStepNumber() > 150)) {
 					track->SetTrackStatus(fStopAndKill);
 					return;
 				}

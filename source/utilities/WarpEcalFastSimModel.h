@@ -56,6 +56,7 @@ public:
 		tShiftG_       = envDouble("WARP_GFLASH_TSHIFT_G",  -0.90);   // after explicit conversion depth t_conv
 		fanoMeV_       = envDouble("WARP_GFLASH_FANO_MEV",   0.80);    // per-layer sampling fluctuation scale
 		fluctScale_    = envDouble("WARP_GFLASH_FLUCT",      1.00);    // shower-to-shower (lnT, lnA) scale
+		rimMarginMm_   = envDouble("WARP_GFLASH_RIM_MM",   150.0);    // fall back to exact G4 within 15cm of PCAL/EC lateral rim
 
 		std::cout << "  > [WarpGFlash] WarpEcalFastSimModel active: Emin=" << eMinMeV_
 		          << " MeV, fSamp(PCAL/EC)=" << fSampPcal_ << "/" << fSampEc_
@@ -91,6 +92,22 @@ public:
 		const G4ThreeVector pos = ft.GetPrimaryTrackLocalPosition();
 		// Already past the last active scintillator layer (e.g. punch-through exiting PCAL back face)
 		if (pos.z() > mg->zLayers.back() + 6.0 * CLHEP::mm) return false;
+
+		// Lateral rim guard: near calorimeter boundaries, Moliere spots clip outside the G4Trap
+		// shifting reconstructed lv/lw inward; fall back to exact Geant4 showering in the rim.
+		if (rimMarginMm_ > 0.0) {
+			const G4VSolid* solid = ft.GetEnvelopeSolid();
+			if (solid) {
+				const double m = rimMarginMm_ * CLHEP::mm;
+				const double zMid = 0.0;
+				if (solid->Inside(G4ThreeVector(pos.x() + m, pos.y(), zMid)) != kInside ||
+				    solid->Inside(G4ThreeVector(pos.x() - m, pos.y(), zMid)) != kInside ||
+				    solid->Inside(G4ThreeVector(pos.x(), pos.y() + m, zMid)) != kInside ||
+				    solid->Inside(G4ThreeVector(pos.x(), pos.y() - m, zMid)) != kInside) {
+					return false;
+				}
+			}
+		}
 
 		syncEvent();
 		const int tid = trk->GetTrackID();
@@ -394,7 +411,7 @@ private:
 
 	double eMinMeV_, fSampPcal_, fSampEc_, x0PerPcalLay_, x0PerEcLay_;
 	double tPcalFront_, tPcalBack_, tEcFront_, ecEffMeV_, zEff_;
-	double rmPcalMm_, rmEcMm_, tShiftE_, tShiftG_, fanoMeV_, fluctScale_;
+	double rmPcalMm_, rmEcMm_, tShiftE_, tShiftG_, fanoMeV_, fluctScale_, rimMarginMm_;
 
 	uint64_t nPcalTrig_ = 0, nEcTrig_ = 0, nCarry_ = 0, nDeposits_ = 0, nMissed_ = 0;
 	int lastEventId_ = -999999;

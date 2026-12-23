@@ -21,7 +21,7 @@ MStackingAction::MStackingAction(const goptions&) {
     if (const char* nenv = std::getenv("WARP_NEUTRON_EMIN_MEV")) {
         neutronEminMeV_ = std::atof(nenv);
     } else {
-        neutronEminMeV_ = 1.0;
+        neutronEminMeV_ = 0.05;
     }
     if (killOpticalZ_) {
         std::cout << "  > [WarpOptical] StackingAction active: killing optical photons created at z > "
