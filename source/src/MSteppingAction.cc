@@ -24,19 +24,19 @@ MSteppingAction::MSteppingAction(goptions Opt)
 MSteppingAction::~MSteppingAction(){ cout << " > Closing Stepping Action." << endl;}
 
 static bool isDeadShieldVolumeName(const std::string& n) {
-	// Strict whitelist of thick passive beamline shielding, torus cryostat/coils, and solenoid cryostat ONLY!
+	// Strict whitelist of heavy outer/downstream passive shields & encased torus coils/shells ONLY!
+	// Exempts inner DC1/DC2-facing surfaces (main-cone, BoreShield, CenterTube, WarmBoreTube, Hub001, DSShieldFlange, apex, htcc*Cone)
+	// so soft surface splash into inner DC R1/R2 wires matches stock gemc/5.14 at N=1,000,000.
 	static const char* prefixes[] = {
 		"Apex_Shield", "taggerInnerShield", "innerShieldAndFlange", "outerFlange", "outerMount",
-		"main-cone", "Downstream_Beam_tube", "Torus_Beam_Tube", "Torus_Exit_Shield",
-		"BoreShield", "CenterTube", "DownstreamShieldingPlate", "DownstreamVacuumJacket",
-		"WarmBoreTube", "Hub001", "DSShieldFlange", "Shield1", "Shield2", "Shield3",
-		"Shield4", "Shield5", "Shield6", "Shield7",
+		"Downstream_Beam_tube", "Torus_Beam_Tube", "Torus_Exit_Shield",
+		"DownstreamShieldingPlate", "DownstreamVacuumJacket",
+		"Shield1", "Shield2", "Shield3", "Shield4", "Shield5", "Shield6", "Shield7",
 		"shell1", "shell2", "shell3", "shell4", "shell5", "shell6",
 		"coil1", "coil2", "coil3", "coil4", "coil5", "coil6",
 		"nut1", "nut2", "nut3", "nut4", "nut5", "nut6", "nut7", "nut8", "nut9",
 		"adjuster1", "adjuster2", "adjuster3"
 	};
-	if (n == "apex") return true;
 	for (const char* p : prefixes) {
 		if (n.rfind(p, 0) == 0) return true;
 	}
@@ -164,8 +164,7 @@ void MSteppingAction::UserSteppingAction(const G4Step* aStep)
 			if (ke < 2.0 * CLHEP::MeV) {
 				auto* pv = aStep->GetPreStepPoint()->GetPhysicalVolume();
 				auto* lv = pv ? pv->GetLogicalVolume() : nullptr;
-				if ((lv == rootLV || lv == htccLV) &&
-				    ((def != gammaDef && ke < 0.5 * CLHEP::MeV) || track->GetCurrentStepNumber() > 150)) {
+				if ((lv == rootLV || lv == htccLV) && track->GetCurrentStepNumber() > 150) {
 					track->SetTrackStatus(fStopAndKill);
 					return;
 				}

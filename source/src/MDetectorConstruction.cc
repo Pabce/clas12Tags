@@ -733,7 +733,23 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
         if (volsProdCuts.size() == 1) continue;
 
         string regionName = "volumeProdCut" + stringify((int) f + 1);
+        string stockRegionName = regionName + "_innerStock";
         string volumesForThisRegion;
+        string innerStockVolumes;
+
+        const bool wave2eDeadOn = (std::getenv("WARP_STOCK_WAVE2E") == nullptr);
+        const double origCut = getG4Number(volsProdCuts.back());
+        double prodCut = origCut;
+        if (const char* dc = std::getenv("WARP_DEAD_CUT_MM")) {
+            prodCut = std::atof(dc) * mm;
+        } else if (wave2eDeadOn && prodCut < 200.0 * mm) {
+            prodCut = 200.0 * mm;
+        }
+
+        auto isInnerDCFacing = [](const string& vn) -> bool {
+            return (vn == "main-cone" || vn == "BoreShield" || vn == "CenterTube" ||
+                    vn == "WarmBoreTube" || vn == "apex");
+        };
 
         SeRe_Map[regionName] = new G4Region(regionName);
         SePC_Map[regionName] = new G4ProductionCuts;
@@ -742,27 +758,29 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
         for (unsigned v = 0; v < volsProdCuts.size() - 1; v++) {
             detector volumeWithCut = findDetector(volsProdCuts[v]);
             if (volumeWithCut.name != "notfound" && volumeWithCut.GetLogical() != nullptr) {
-                volumesForThisRegion += volumeWithCut.name + " ";
-                SeRe_Map[regionName]->AddRootLogicalVolume(volumeWithCut.GetLogical());
+                if (wave2eDeadOn && prodCut > origCut && isInnerDCFacing(volumeWithCut.name)) {
+                    if (SeRe_Map.find(stockRegionName) == SeRe_Map.end()) {
+                        SeRe_Map[stockRegionName] = new G4Region(stockRegionName);
+                        SePC_Map[stockRegionName] = new G4ProductionCuts;
+                        SePC_Map[stockRegionName]->SetProductionCut(origCut);
+                        SeRe_Map[stockRegionName]->SetProductionCuts(SePC_Map[stockRegionName]);
+                    }
+                    SeRe_Map[stockRegionName]->AddRootLogicalVolume(volumeWithCut.GetLogical());
+                    innerStockVolumes += volumeWithCut.name + " ";
+                } else {
+                    volumesForThisRegion += volumeWithCut.name + " ";
+                    SeRe_Map[regionName]->AddRootLogicalVolume(volumeWithCut.GetLogical());
+                }
             } else {
                 cout << " !! Warning for option PRODUCTIONCUTFORVOLUMES: Detector " << volsProdCuts[v] << " not found." << endl;
             }
         }
 
-        // production cut is the last element
-        const bool wave2eDeadOn = (std::getenv("WARP_STOCK_WAVE2E") == nullptr);
-        double prodCut = getG4Number(volsProdCuts.back());
-        if (const char* dc = std::getenv("WARP_DEAD_CUT_MM")) {
-            prodCut = std::atof(dc) * mm;
-        } else if (wave2eDeadOn && prodCut < 200.0 * mm) {
-            prodCut = 200.0 * mm;
-        }
         SePC_Map[regionName]->SetProductionCut(prodCut);
         SeRe_Map[regionName]->SetProductionCuts(SePC_Map[regionName]);
 
-
         if (f == volumesWithProdCuts.size() - 1 && (wave2eDeadOn || std::getenv("WARP_DEAD_CUT_MM") != nullptr)) {
-            const char* extraDead[] = {"coil1","coil2","coil3","coil4","coil5","coil6","Hub001","DSShieldFlange","htccCone","htccMollerCone","htccMollerConeExt"};
+            const char* extraDead[] = {"coil1","coil2","coil3","coil4","coil5","coil6"};
             for (const char* dn : extraDead) {
                 detector dv = findDetector(dn);
                 if (dv.name != "notfound" && dv.GetLogical() != nullptr) {
@@ -772,6 +790,9 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
             }
         }
         cout << " Production cut set to " << prodCut << "mm for volumes: " << volumesForThisRegion << endl;
+        if (!innerStockVolumes.empty()) {
+            cout << " Production cut kept at stock " << origCut << "mm for inner DC-facing volumes: " << innerStockVolumes << endl;
+        }
 
     }
 
