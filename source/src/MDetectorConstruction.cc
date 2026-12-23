@@ -269,9 +269,23 @@ void MDetectorConstruction::isSensitive(detector detect) {
 
         // Setting Max Acceptable Step for this SD
         double maxStepUse = SeDe_Map[sensi]->SDID.maxStep;
+        const bool wave2eOn = (std::getenv("WARP_STOCK_WAVE2E") == nullptr);
         if (sensi == "dc") {
+            // Keep stock 1.0mm DC maxStep by default (4mm biases dc_hitprocess discrete step DOCA)
             if (const char* dcms = std::getenv("WARP_DC_MAXSTEP_MM")) {
                 maxStepUse = std::atof(dcms) * mm;
+            }
+        } else if (sensi == "ecal") {
+            if (const char* ecms = std::getenv("WARP_ECAL_MAXSTEP_MM")) {
+                maxStepUse = std::atof(ecms) * mm;
+            } else if (wave2eOn) {
+                maxStepUse = 20.0 * mm;
+            }
+        } else if (sensi == "fmt") {
+            if (const char* fmms = std::getenv("WARP_FMT_MAXSTEP_MM")) {
+                maxStepUse = std::atof(fmms) * mm;
+            } else if (wave2eOn) {
+                maxStepUse = 0.5 * mm;
             }
         }
         detect.SetUserLimits(new G4UserLimits(maxStepUse, maxStepUse));
@@ -633,6 +647,13 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
             if (regionDet.system == itr->second->SDID.system) {
 
                 double productionThreshold = itr->second->SDID.prodThreshold;
+                if (itr->first == "ecal") {
+                    if (const char* ecut = std::getenv("WARP_ECAL_CUT_MM")) {
+                        productionThreshold = std::atof(ecut) * mm;
+                    } else if (std::getenv("WARP_STOCK_WAVE2E") == nullptr) {
+                        productionThreshold = 5.0 * mm;
+                    }
+                }
                 if (fastmcMode > 0) productionThreshold = 5000;
                 if (productionThreshold < 0.00001) {
                     productionThreshold = 1;
@@ -687,14 +708,27 @@ void MDetectorConstruction::assignProductionCuts(vector <string> volumes) {
         }
 
         // production cut is the last element
+        const bool wave2eDeadOn = (std::getenv("WARP_STOCK_WAVE2E") == nullptr);
         double prodCut = getG4Number(volsProdCuts.back());
         if (const char* dc = std::getenv("WARP_DEAD_CUT_MM")) {
             prodCut = std::atof(dc) * mm;
+        } else if (wave2eDeadOn && prodCut < 200.0 * mm) {
+            prodCut = 200.0 * mm;
         }
         SePC_Map[regionName]->SetProductionCut(prodCut);
         SeRe_Map[regionName]->SetProductionCuts(SePC_Map[regionName]);
 
 
+        if (f == volumesWithProdCuts.size() - 1 && (wave2eDeadOn || std::getenv("WARP_DEAD_CUT_MM") != nullptr)) {
+            const char* extraDead[] = {"coil1","coil2","coil3","coil4","coil5","coil6","solenoid","Hub001","DSShieldFlange","htccCone","htccMollerCone","htccMollerConeExt"};
+            for (const char* dn : extraDead) {
+                detector dv = findDetector(dn);
+                if (dv.name != "notfound" && dv.GetLogical() != nullptr) {
+                    SeRe_Map[regionName]->AddRootLogicalVolume(dv.GetLogical());
+                    volumesForThisRegion += string(dn) + " ";
+                }
+            }
+        }
         cout << " Production cut set to " << prodCut << "mm for volumes: " << volumesForThisRegion << endl;
 
     }
