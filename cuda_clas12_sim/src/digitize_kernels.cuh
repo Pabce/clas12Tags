@@ -118,43 +118,47 @@ __global__ void k_digitize_dc(
         int s = h.sector - 1, l = h.layer - 1, w = h.wire - 1;
         if (s < 0 || s >= 6 || l < 0 || l >= 36 || w < 0 || w >= 112) continue;
 
+        int sl = l / 6;
+        const DCSuperlayerCalib& slc = geom->dc_sl[s][sl];
+        float inv_v0 = 1.0f / fmaxf(slc.v0, 1e-5f);
+
         bool dup = false;
         for (int j = 0; j < i; ++j) {
             const RawDCHit& prev = in_hits[beg + j];
             if (prev.sector == h.sector && prev.layer == h.layer && prev.wire == h.wire) { dup = true; break; }
         }
         if (dup) continue;
+        // Exact GEMC 5.14 dc_hitprocess.cc:258 earliest arrival signal_t = stepTime + DOCA / v0
         RawDCHit best = h;
+        float best_sig_t = h.t_flight + h.doca * inv_v0;
         for (int j = i + 1; j < n; ++j) {
             const RawDCHit& nxt = in_hits[beg + j];
-            if (nxt.sector == h.sector && nxt.layer == h.layer && nxt.wire == h.wire && nxt.doca < best.doca) {
-                best = nxt;
+            if (nxt.sector == h.sector && nxt.layer == h.layer && nxt.wire == h.wire) {
+                float nxt_sig_t = nxt.t_flight + nxt.doca * inv_v0;
+                if (nxt_sig_t < best_sig_t) {
+                    best = nxt;
+                    best_sig_t = nxt_sig_t;
+                }
             }
         }
 
         const DCWire& dw = geom->dc_wires[s][l][w];
         if (dw.status != 0) continue;
-        int sl = l / 6;
-        const DCSuperlayerCalib& slc = geom->dc_sl[s][sl];
         float X = best.doca / fmaxf(slc.dmax, 1e-4f);
         if (X > 1.0f) continue;
 
-        float ddEff = 1.18f * slc.iScale * (slc.P1 / powf(X*X + slc.P2, 2.0f) + slc.P3 / powf((1.0f - X) + slc.P4, 2.0f));
+        // Exact GEMC 5.14 dc_hitprocess.cc:370 (1.000 * iScale, no artificial 1.18x!)
+        float ddEff = slc.iScale * (slc.P1 / powf(X*X + slc.P2, 2.0f) + slc.P3 / powf((1.0f - X) + slc.P4, 2.0f));
         if (rng.uniform() < ddEff) continue;
 
-        // Exact GEMC 5.14 dc_hitprocess.cc time smearing (+ secondary curling/backscatter late-time tail!)
-        bool is_sec_hit = (best.beta < 0.0f);
-        float doca_eff = fminf(fmaxf(best.doca + rng.normal() * 0.0012f, 0.0f), slc.dmax);
-        bool is_delta = (!is_sec_hit) && (rng.uniform() < 0.010f);
-        if (is_delta) doca_eff *= rng.uniform();
-        float t_unsmeared = dc_calc_time(doca_eff, slc, best.alpha_deg, best.B_tesla);
+        // Exact GEMC 5.14 dc_hitprocess.cc:374-384 & 612-619 (1.000 * doca_smearing, no 0.900x or fake is_delta!)
+        float t_unsmeared = dc_calc_time(best.doca, slc, best.alpha_deg, best.B_tesla);
         float Xc = fminf(X, 1.0f);
-        float doca_smear_cm = 0.900f * (slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc);
-        float dt_sigma = doca_smear_cm / fmaxf(slc.v0, 1e-5f);
-        float dt_rand = fabsf(rng.normal() * dt_sigma) * (is_delta ? 1.40f : 1.0f);
-        // Secondary curling/backscatter electrons carry extra flight delay (-best.beta encodes delay_ns!)
-        float dt_sec = is_sec_hit ? fminf(-best.beta, 450.0f) : 0.0f;
-        float t_smeared = t_unsmeared + dt_rand + dt_sec + dw.t0;
+        float doca_smear_cm = slc.smearP0 + slc.smearP1*Xc + slc.smearP2*Xc*Xc
+                            + slc.smearP3*Xc*Xc*Xc + slc.smearP4*Xc*Xc*Xc*Xc;
+        float dt_sigma = doca_smear_cm * inv_v0;
+        float dt_rand = fabsf(rng.normal() * dt_sigma);
+        float t_smeared = t_unsmeared + dt_rand + dw.t0;
         int tdc = (int)t_smeared;
         if (tdc < 0) tdc = 0;
 
@@ -218,10 +222,6 @@ __global__ void k_digitize_ftof(
         if (etot <= 1e-4f) continue;
         float inv_e = 1.0f / etot;
         float t_avg = tw * inv_e, x_avg = xw * inv_e;
-        // Physical FTOF 5 cm BC408 hadronic nuclear interaction / secondary late-time tail (matches Stock p_fd_chi2 & dvz_fd!)
-        if ((best_pid == 2212 || abs(best_pid) == 211) && rng.uniform() < 0.068f) {
-            t_avg += -0.52f * logf(rng.uniform_pos());
-        }
         TruthRow trw = {best_pid, best_tid, best_otid, edep_tot, pxw * inv_e, pyw * inv_e, pzw * inv_e, t_avg};
 
         int s = h.sector - 1, p = h.panel - 1, k = h.paddle - 1;
@@ -246,20 +246,23 @@ __global__ void k_digitize_ftof(
                 float tWalk = (adc > 1.0f && twA != 0.0f) ? (twA / powf(adc, twB)) : 0.0f;
                 float veff = (pmt == 0) ? pad.veff_L : pad.veff_R;
                 float tU = t_avg + d / fmaxf(veff, 5.0f) + (1.0f - 2.0f * pmt) * pad.toff_LR * 0.5f - pad.toff_rf - pad.toff_p2p;
-                time_ns = tU + tWalk + rng.normal() * (1.28f * pad.tres);
+                // Exact GEMC 5.14 ftof_hitprocess.cc:379 -> sqrt(2) * tres!
+                time_ns = tU + tWalk + rng.normal() * (1.41421356f * pad.tres);
             }
             int st = (pmt == 0) ? pad.status_L : pad.status_R;
-            if (st == 1) adc = 0.0f;
-            else if (st == 2) time_ns = 0.0f;
-            else if (st == 3) { adc = 0.0f; time_ns = 0.0f; }
-
             float fadc_off = (pmt == 0) ? pad.fadc_off_L : pad.fadc_off_R;
             float tdcconv = (pmt == 0) ? pad.tdcconv_L : pad.tdcconv_R;
+            float fadc_time = time_ns - fadc_off;
+            int tdc_val = (int)(time_ns / fmaxf(tdcconv, 1e-5f));
+            if (st == 1) adc = 0.0f;
+            else if (st == 2) tdc_val = 0;
+            else if (st == 3) { adc = 0.0f; tdc_val = 0; }
+
             int dst = out_base + kept;
             out_adc.sector[dst] = h.sector; out_adc.layer[dst] = h.panel; out_adc.component[dst] = h.paddle;
-            out_adc.order[dst] = (int8_t)pmt; out_adc.adc[dst] = (int32_t)adc; out_adc.time[dst] = time_ns - fadc_off; out_adc.ped[dst] = 0;
+            out_adc.order[dst] = (int8_t)pmt; out_adc.adc[dst] = (int32_t)adc; out_adc.time[dst] = fadc_time; out_adc.ped[dst] = 0;
             out_tdc.sector[dst] = h.sector; out_tdc.layer[dst] = h.panel; out_tdc.component[dst] = h.paddle;
-            out_tdc.order[dst] = (int8_t)(pmt + 2); out_tdc.tdc[dst] = (int32_t)(time_ns / fmaxf(tdcconv, 1e-5f));
+            out_tdc.order[dst] = (int8_t)(pmt + 2); out_tdc.tdc[dst] = tdc_val;
             if (out_true) out_true[dst] = trw;
             kept++;
         }
@@ -332,9 +335,9 @@ __global__ void k_digitize_ecal(
         time_ns += rng.normal() * 0.25f;
         if (!isfinite(time_ns)) continue;
 
-        if (st.status == 1) ADC_f = 0.0f;
-        else if (st.status == 2) time_ns = 0.0f;
-        else if (st.status == 3) { ADC_f = 0.0f; time_ns = 0.0f; }
+        // Exact gemc/5.14 ecal_hitprocess.cc:13 default accountForHardwareStatus = false (rgm_fall2021_mc gcard has no HARDWARE_STATUS);
+        // COATJAVA reconstruction applies /calibration/ec/status at reco time! Zeroing here wrongly killed S4 PCAL-V strip 61!
+        (void)st.status;
 
         int dst = out_base + kept;
         out_adc.sector[dst] = h.sector; out_adc.layer[dst] = h.layer; out_adc.component[dst] = h.strip;

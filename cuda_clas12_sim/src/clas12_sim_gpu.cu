@@ -13,10 +13,12 @@
 #include "../include/clas12_tables.h"
 #include "../include/clas12_sim_gpu_api.h"
 #include "magfield.cuh"
+#include "material_map_3d.cuh"
 #include "sim_common.cuh"
 #include "physics_kernels.cuh"
 #include "calorimeter_shower.cuh"
 #include "digitize_kernels.cuh"
+#include "cd_digitize.cuh"
 
 #define CUDA_CHECK(call) do { \
     cudaError_t err = (call); \
@@ -297,21 +299,23 @@ struct Clas12GpuSimulator::Impl {
     Clas12GeomCalib* d_geom = nullptr;
     uint8_t *d_mat_outer = nullptr, *d_mat_inner = nullptr;
     MaterialGridDevice d_matgrid{};
+    MaterialMap3DHost matmap3d{};
     MagFieldHost mf{};
     size_t static_vram = 0;
 
     // Dynamic persistent arena
     int max_events = 0;
     int cap_tracks = 0;
+    int cap_tracks_sec = 0;
     size_t arena_vram = 0;
 
     // Pinned host primary staging
     SimTrack* h_prim_pinned = nullptr;
-    int32_t*  h_counters_pinned = nullptr; // 18 ints: 9 raw + 8 kept + 1 gen_cnt
+    int32_t*  h_counters_pinned = nullptr; // 32 ints: raw + kept + gen_cnt
 
-    // Device track queues & raw hit pool
-    SimTrack *d_gen0 = nullptr, *d_gen1 = nullptr, *d_gen2 = nullptr;
-    int *d_n_gen1 = nullptr, *d_n_gen2 = nullptr;
+    // Device track queues (4 generations: gen0 primary + gen1..3 secondary stack) & raw hit pool
+    SimTrack *d_gen0 = nullptr, *d_gen1 = nullptr, *d_gen2 = nullptr, *d_gen3 = nullptr;
+    int *d_n_gen1 = nullptr, *d_n_gen2 = nullptr, *d_n_gen3 = nullptr;
     RawBufferPool pool{};
 
     // Device bucketing / scan scratch
@@ -351,6 +355,7 @@ struct Clas12GpuSimulator::Impl {
         if (d_geom) cudaFree(d_geom);
         if (d_mat_outer) cudaFree(d_mat_outer);
         if (d_mat_inner) cudaFree(d_mat_inner);
+        matmap3d.freeGPU();
         mf.freeGPU();
         if (ev0) cudaEventDestroy(ev0);
         if (ev1) cudaEventDestroy(ev1);
@@ -366,8 +371,10 @@ struct Clas12GpuSimulator::Impl {
         if (d_gen0) { cudaFree(d_gen0); d_gen0 = nullptr; }
         if (d_gen1) { cudaFree(d_gen1); d_gen1 = nullptr; }
         if (d_gen2) { cudaFree(d_gen2); d_gen2 = nullptr; }
+        if (d_gen3) { cudaFree(d_gen3); d_gen3 = nullptr; }
         if (d_n_gen1) { cudaFree(d_n_gen1); d_n_gen1 = nullptr; }
         if (d_n_gen2) { cudaFree(d_n_gen2); d_n_gen2 = nullptr; }
+        if (d_n_gen3) { cudaFree(d_n_gen3); d_n_gen3 = nullptr; }
         auto freep = [](auto*& p) { if (p) { cudaFree(p); p = nullptr; } };
         freep(pool.dc_hits); freep(pool.n_dc_hits);
         freep(pool.ftof_hits); freep(pool.n_ftof_hits);
@@ -400,28 +407,31 @@ struct Clas12GpuSimulator::Impl {
         cudaSetDevice(device_id);
         freeArena();
         max_events = std::max(mev, 256);
-        cap_tracks = max_events * 10;
+        cap_tracks = max_events * 16;
+        cap_tracks_sec = max_events * 64;
 
         size_t bytes = 0;
         CUDA_CHECK(cudaHostAlloc(&h_prim_pinned, (size_t)cap_tracks * sizeof(SimTrack), cudaHostAllocDefault));
         CUDA_CHECK(cudaHostAlloc(&h_counters_pinned, 32 * sizeof(int32_t), cudaHostAllocDefault));
 
-        CUDA_CHECK(cudaMalloc(&d_gen0, (size_t)cap_tracks * sizeof(SimTrack)));
-        CUDA_CHECK(cudaMalloc(&d_gen1, (size_t)cap_tracks * sizeof(SimTrack)));
-        CUDA_CHECK(cudaMalloc(&d_gen2, (size_t)cap_tracks * sizeof(SimTrack)));
+        CUDA_CHECK(cudaMalloc(&d_gen0, (size_t)cap_tracks     * sizeof(SimTrack)));
+        CUDA_CHECK(cudaMalloc(&d_gen1, (size_t)cap_tracks_sec * sizeof(SimTrack)));
+        CUDA_CHECK(cudaMalloc(&d_gen2, (size_t)cap_tracks_sec * sizeof(SimTrack)));
+        CUDA_CHECK(cudaMalloc(&d_gen3, (size_t)cap_tracks_sec * sizeof(SimTrack)));
         CUDA_CHECK(cudaMalloc(&d_n_gen1, 4));
         CUDA_CHECK(cudaMalloc(&d_n_gen2, 4));
-        bytes += (size_t)3 * cap_tracks * sizeof(SimTrack) + 8;
+        CUDA_CHECK(cudaMalloc(&d_n_gen3, 4));
+        bytes += ((size_t)cap_tracks + (size_t)3 * cap_tracks_sec) * sizeof(SimTrack) + 12;
 
-        pool.cap_dc   = max_events * 180;
-        pool.cap_ftof = max_events * 16;
-        pool.cap_ec   = max_events * 160;
-        pool.cap_calo = max_events * 12;
-        pool.cap_htcc = max_events * 8;
-        pool.cap_bst  = max_events * 28;
-        pool.cap_bmt  = max_events * 100;
-        pool.cap_ctof = max_events * 14;
-        pool.cap_cnd  = max_events * 24;
+        pool.cap_dc   = max_events * 320;
+        pool.cap_ftof = max_events * 36;
+        pool.cap_ec   = max_events * 320;
+        pool.cap_calo = max_events * 36;
+        pool.cap_htcc = max_events * 10;
+        pool.cap_bst  = max_events * 48;
+        pool.cap_bmt  = max_events * 160;
+        pool.cap_ctof = max_events * 16;
+        pool.cap_cnd  = max_events * 28;
 
         auto allocPool = [&](auto*& arr, int*& cnt, int cap) {
             CUDA_CHECK(cudaMalloc(&arr, (size_t)cap * sizeof(*arr)));
@@ -570,12 +580,36 @@ bool Clas12GpuSimulator::init(const std::string& data_dir,
     CUDA_CHECK(cudaMemcpy(impl_->d_mat_inner, h_mat_inner.data(), h_mat_inner.size(), cudaMemcpyHostToDevice));
     impl_->d_matgrid = {mhdr, impl_->d_mat_outer, impl_->d_mat_inner};
 
+    // Auto-discover Oracle 2 v3 triple-fill (preferred) or v2 Geant4 3-nested-grid 3D material map (zero ABI change!)
+    {
+        std::vector<std::string> mm_candidates;
+        if (const char* env_p = getenv("CLAS12_MATMAP_PATH")) {
+            if (env_p[0] != '\0') mm_candidates.push_back(env_p);
+        }
+        mm_candidates.push_back(data_dir + "/clas12_rgm_material_map_v3.bin");
+        mm_candidates.push_back("/sps/lbno/pbarham/warp_speed_20261222/shared/xray_tables/clas12_rgm_material_map_v3.bin");
+        mm_candidates.push_back(data_dir + "/clas12_rgm_material_map.bin");
+        mm_candidates.push_back("/sps/lbno/pbarham/warp_speed_20261222/shared/xray_tables/clas12_rgm_material_map.bin");
+        for (const auto& cand : mm_candidates) {
+            if (impl_->matmap3d.load(cand)) {
+                impl_->matmap3d.uploadToGPU();
+                fprintf(stderr, "[cuda-clas12-sim] Loaded Oracle 2 v%u 3D Geant4 Material Map: %s (%u mats, %.1f MB VRAM)\n",
+                        impl_->matmap3d.hdr.version, cand.c_str(), impl_->matmap3d.hdr.n_mats, impl_->matmap3d.vram_bytes / 1e6);
+                break;
+            }
+        }
+        if (!impl_->matmap3d.loaded) {
+            fprintf(stderr, "[cuda-clas12-sim] Note: Oracle 2 clas12_rgm_material_map[_v3].bin not found; using legacy matgrid fallback.\n");
+        }
+    }
+
     impl_->mf.load(magfield_dir + "/Symm_solenoid_r601_phi1_z1201_13June2018.dat",
                    magfield_dir + "/Symm_torus_r2501_phi16_z251_24Apr2018.dat",
                    -1.0f, -3.0f, -1.0f, 0.0f);
     impl_->mf.uploadToGPU();
 
-    impl_->static_vram = sizeof(Clas12GeomCalib) + h_mat_outer.size() + h_mat_inner.size() + 135000000ULL;
+    impl_->static_vram = sizeof(Clas12GeomCalib) + h_mat_outer.size() + h_mat_inner.size()
+                       + impl_->matmap3d.vram_bytes + 135000000ULL;
     impl_->reserve(reserve_events);
     return true;
 }
@@ -630,8 +664,8 @@ void Clas12GpuSimulator::simulateBatchToDevice(
             if (n_prim < d.cap_tracks) {
                 d.h_prim_pinned[n_prim++] = {e, tid, tid, lp.pid, lp.vx, lp.vy, lp.vz, lp.px, lp.py, lp.pz, TSIGNAL_NS, 0};
             }
-            // GEMC caps MC::Particle bank at NGENP=10 active particles per event
-            if (tid <= 10 && n_mc_part < d.cap_tracks) {
+            // Match RG-M gcard NGENP=50 active particles per event in MC::Particle bank!
+            if (tid <= 50 && n_mc_part < d.cap_tracks) {
                 h_mc.pid[n_mc_part] = lp.pid;
                 h_mc.px[n_mc_part]  = lp.px; h_mc.py[n_mc_part] = lp.py; h_mc.pz[n_mc_part] = lp.pz;
                 h_mc.vx[n_mc_part]  = lp.vx; h_mc.vy[n_mc_part] = lp.vy; h_mc.vz[n_mc_part] = lp.vz;
@@ -665,6 +699,7 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     }
     CUDA_CHECK(cudaMemsetAsync(d.d_n_gen1, 0, 4, d.stream));
     CUDA_CHECK(cudaMemsetAsync(d.d_n_gen2, 0, 4, d.stream));
+    CUDA_CHECK(cudaMemsetAsync(d.d_n_gen3, 0, 4, d.stream));
     CUDA_CHECK(cudaMemsetAsync(d.pool.n_dc_hits, 0, 4, d.stream));
     CUDA_CHECK(cudaMemsetAsync(d.pool.n_ftof_hits, 0, 4, d.stream));
     CUDA_CHECK(cudaMemsetAsync(d.pool.n_ec_hits, 0, 4, d.stream));
@@ -677,34 +712,44 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     CUDA_CHECK(cudaStreamSynchronize(d.stream));
     double ms_h2d = elapsed_ms(t_h2d0);
 
-    // 2) GPU Transport (3 generations)
+    // 2) GPU Transport (4 generations: gen0 primary + gen1..3 real delta-rays/brem/Compton/pairs/albedo)
     CUDA_CHECK(cudaEventRecord(d.ev0, d.stream));
     int total_tracks = n_prim;
     if (n_prim > 0) {
-        d.pool.sec_tracks = d.d_gen1; d.pool.n_sec_tracks = d.d_n_gen1; d.pool.cap_sec = d.cap_tracks;
+        d.pool.sec_tracks = d.d_gen1; d.pool.n_sec_tracks = d.d_n_gen1; d.pool.cap_sec = d.cap_tracks_sec;
         int blk = 128, grd = (n_prim + blk - 1) / blk;
         k_transport_tracks<<<grd, blk, 0, d.stream>>>(
-            d.d_gen0, n_prim, d.mf.dev, d.d_matgrid, d.d_geom, d.pool, seed_base, -1.0f);
+            d.d_gen0, n_prim, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base, -1.0f);
     }
-    int n_g1 = 0, n_g2 = 0;
+    int n_g1 = 0, n_g2 = 0, n_g3 = 0;
     CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[16], d.d_n_gen1, 4, cudaMemcpyDeviceToHost, d.stream));
     CUDA_CHECK(cudaStreamSynchronize(d.stream));
-    n_g1 = std::min((int)d.h_counters_pinned[16], d.cap_tracks);
+    n_g1 = std::min((int)d.h_counters_pinned[16], d.cap_tracks_sec);
     if (n_g1 > 0) {
         total_tracks += n_g1;
-        d.pool.sec_tracks = d.d_gen2; d.pool.n_sec_tracks = d.d_n_gen2; d.pool.cap_sec = d.cap_tracks;
+        d.pool.sec_tracks = d.d_gen2; d.pool.n_sec_tracks = d.d_n_gen2; d.pool.cap_sec = d.cap_tracks_sec;
         int blk = 128, grd = (n_g1 + blk - 1) / blk;
         k_transport_tracks<<<grd, blk, 0, d.stream>>>(
-            d.d_gen1, n_g1, d.mf.dev, d.d_matgrid, d.d_geom, d.pool, seed_base ^ 0xabcdef1234567890ULL, -1.0f);
+            d.d_gen1, n_g1, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ 0xabcdef1234567890ULL, -1.0f);
         CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[17], d.d_n_gen2, 4, cudaMemcpyDeviceToHost, d.stream));
         CUDA_CHECK(cudaStreamSynchronize(d.stream));
-        n_g2 = std::min((int)d.h_counters_pinned[17], d.cap_tracks);
+        n_g2 = std::min((int)d.h_counters_pinned[17], d.cap_tracks_sec);
         if (n_g2 > 0) {
             total_tracks += n_g2;
-            d.pool.sec_tracks = nullptr; d.pool.n_sec_tracks = nullptr; d.pool.cap_sec = 0;
+            d.pool.sec_tracks = d.d_gen3; d.pool.n_sec_tracks = d.d_n_gen3; d.pool.cap_sec = d.cap_tracks_sec;
             int grd2 = (n_g2 + blk - 1) / blk;
             k_transport_tracks<<<grd2, blk, 0, d.stream>>>(
-                d.d_gen2, n_g2, d.mf.dev, d.d_matgrid, d.d_geom, d.pool, seed_base ^ 0x13579bdf2468ace0ULL, -1.0f);
+                d.d_gen2, n_g2, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ 0x13579bdf2468ace0ULL, -1.0f);
+            CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[19], d.d_n_gen3, 4, cudaMemcpyDeviceToHost, d.stream));
+            CUDA_CHECK(cudaStreamSynchronize(d.stream));
+            n_g3 = std::min((int)d.h_counters_pinned[19], d.cap_tracks_sec);
+            if (n_g3 > 0) {
+                total_tracks += n_g3;
+                d.pool.sec_tracks = nullptr; d.pool.n_sec_tracks = nullptr; d.pool.cap_sec = 0;
+                int grd3 = (n_g3 + blk - 1) / blk;
+                k_transport_tracks<<<grd3, blk, 0, d.stream>>>(
+                    d.d_gen3, n_g3, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ 0xfedcba9876543210ULL, -1.0f);
+            }
         }
     }
     CUDA_CHECK(cudaEventRecord(d.ev1, d.stream));
@@ -761,7 +806,7 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     d.gpu_bucket_by_event(d.pool.ftof_hits, n_ftof, n_events);
     k_scale_offsets<<<off_grd, ev_blk, 0, d.stream>>>(d.d_tmp_scaled, d.d_tmp_off, n_events + 1, 2);
     d.stg_ftof.a.offsets = d.d_tmp_scaled; d.stg_ftof.t.offsets = d.d_tmp_scaled;
-    k_digitize_ftof<<<ev_grd, ev_blk, 0, d.stream>>>(
+    k_digitize_ftof_v2<<<ev_grd, ev_blk, 0, d.stream>>>(
         reinterpret_cast<const RawFTOFHit*>(d.d_raw_sorted), d.d_tmp_off, n_events,
         d.d_geom, d.stg_ftof.a, d.stg_ftof.t, need_truth ? d.stg_ftof.tr : nullptr, d.d_tmp_cnt, seed_base);
     d.gpu_scan_kept(n_events, d.cmp_ftof.a.offsets);
@@ -800,9 +845,9 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     // --- BST (mult = 1) ---
     d.gpu_bucket_by_event(d.pool.bst_hits, n_bst, n_events);
     d.stg_bst.b.offsets = d.d_tmp_off;
-    k_digitize_bst<<<ev_grd, ev_blk, 0, d.stream>>>(
+    k_digitize_bst_v2<<<ev_grd, ev_blk, 0, d.stream>>>(
         reinterpret_cast<const RawBSTHit*>(d.d_raw_sorted), d.d_tmp_off, n_events,
-        d.stg_bst.b, need_truth ? d.stg_bst.tr : nullptr, d.d_tmp_cnt);
+        d.stg_bst.b, need_truth ? d.stg_bst.tr : nullptr, d.d_tmp_cnt, seed_base);
     d.gpu_scan_kept(n_events, d.cmp_bst.b.offsets);
     k_compact_bst<<<ev_grd, ev_blk, 0, d.stream>>>(
         n_events, d.d_tmp_off, d.d_tmp_cnt, d.cmp_bst.b.offsets,
@@ -813,7 +858,7 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     // --- BMT (mult = 1) ---
     d.gpu_bucket_by_event(d.pool.bmt_hits, n_bmt, n_events);
     d.stg_bmt.b.offsets = d.d_tmp_off;
-    k_digitize_bmt<<<ev_grd, ev_blk, 0, d.stream>>>(
+    k_digitize_bmt_v2<<<ev_grd, ev_blk, 0, d.stream>>>(
         reinterpret_cast<const RawBMTHit*>(d.d_raw_sorted), d.d_tmp_off, n_events,
         d.stg_bmt.b, need_truth ? d.stg_bmt.tr : nullptr, d.d_tmp_cnt, seed_base);
     d.gpu_scan_kept(n_events, d.cmp_bmt.b.offsets);
@@ -827,7 +872,7 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     d.gpu_bucket_by_event(d.pool.ctof_hits, n_ctof, n_events);
     k_scale_offsets<<<off_grd, ev_blk, 0, d.stream>>>(d.d_tmp_scaled, d.d_tmp_off, n_events + 1, 2);
     d.stg_ctof.a.offsets = d.d_tmp_scaled; d.stg_ctof.t.offsets = d.d_tmp_scaled;
-    k_digitize_ctof<<<ev_grd, ev_blk, 0, d.stream>>>(
+    k_digitize_ctof_v2<<<ev_grd, ev_blk, 0, d.stream>>>(
         reinterpret_cast<const RawCTOFHit*>(d.d_raw_sorted), d.d_tmp_off, n_events,
         d.d_geom, d.stg_ctof.a, d.stg_ctof.t, need_truth ? d.stg_ctof.tr : nullptr, d.d_tmp_cnt, seed_base);
     d.gpu_scan_kept(n_events, d.cmp_ctof.a.offsets);
@@ -841,7 +886,7 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     d.gpu_bucket_by_event(d.pool.cnd_hits, n_cnd, n_events);
     k_scale_offsets<<<off_grd, ev_blk, 0, d.stream>>>(d.d_tmp_scaled, d.d_tmp_off, n_events + 1, 2);
     d.stg_cnd.a.offsets = d.d_tmp_scaled; d.stg_cnd.t.offsets = d.d_tmp_scaled;
-    k_digitize_cnd<<<ev_grd, ev_blk, 0, d.stream>>>(
+    k_digitize_cnd_v2<<<ev_grd, ev_blk, 0, d.stream>>>(
         reinterpret_cast<const RawCNDHit*>(d.d_raw_sorted), d.d_tmp_off, n_events,
         d.d_geom, d.stg_cnd.a, d.stg_cnd.t, need_truth ? d.stg_cnd.tr : nullptr, d.d_tmp_cnt, seed_base);
     d.gpu_scan_kept(n_events, d.cmp_cnd.a.offsets);
