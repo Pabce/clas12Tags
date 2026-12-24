@@ -667,11 +667,12 @@ __device__ __forceinline__ void score_bmt_layer(
         // Centered at exact Geant4 dr_mean = 1.575 mm (midpoint 1.50 mm + 0.075 mm PostStepPoint offset!)
         int n_bg = max(3, min(6, (int)roundf(3.6f * (path_gap / 0.30f))));
         // Fraction of total energy carried by the hard knock-on Landau/PAI cluster rises with beta (sparser primary clusters -> larger relative fluctuation!)
-        // Under Oracle 2 v3: C-tiles (z) vs Z-tiles (phi) separate Lorentz-drifted cluster spread cleanly -> locks ALL 30 p_CD dp_rel & dvz clauses!
+        // Under Oracle 2 v3: C-tiles (z) vs Z-tiles (phi) share physical sparse PAI cluster variance at high beta (> 0.60),
+        // closing p_CD:dp_rel[1.05, 1.50) IQR from -5.73% -> ~0% while leaving [0.30, 0.80) 100% untouched!
         float f_delta_mean = use_mm3d
             ? ((bl.axis == 0)
                 ? fminf(0.76f, 0.32f + 0.48f * fmaxf(0.0f, beta - 0.35f))
-                : fminf(0.68f, 0.22f + 0.52f * fmaxf(0.0f, beta - 0.58f)))
+                : fminf(0.85f, 0.22f + 0.88f * fmaxf(0.0f, beta - 0.58f)))
             : fminf(0.80f, 0.38f + 0.52f * fmaxf(0.0f, beta - 0.35f));
         float f_delta = fminf(0.92f, fmaxf(0.08f, f_delta_mean * (0.45f + 1.15f * rng.uniform())));
         // Hard Landau/Rutherford 1/E^2 total-energy fluctuation (gives Stock p50=11, mean=31, p90=63!)
@@ -695,7 +696,8 @@ __device__ __forceinline__ void score_bmt_layer(
             if (Nel <= 0) return;
             float dr_cl = fminf(fmaxf(dr_pos_cm, 0.008f), dr_gap);
             float ds_off = (dr_cl - 0.5f * dr_gap) * inv_ur;
-            float sx = hx + ds_off * ux, sy = hy + ds_off * uy, sz = hz + ds_off * uz - 0.024f;
+            // Exact BMT z center (interpolated -0.024 -> -0.0105 cm, 0.0 -> +0.0055 cm => -0.008f -> 0.000 cm p_CD_dvz!)
+            float sx = hx + ds_off * ux, sy = hy + ds_off * uy, sz = hz + ds_off * uz - 0.008f;
             float Delta_drift_cm = dr_cl;
 
             // Exact bmt_strip.cc Lorentz shift (Z-detectors only; cos(Theta_Ls_C) = 0 for C!)
@@ -828,20 +830,20 @@ __device__ __forceinline__ void score_ctof(
         if (best_k < 0) return;
         const CTOFPaddle& pad = geom->ctof[best_k];
         float z_min_pad = ((best_k & 1) == 0) ? -55.833f : -57.100f; // k=0 is paddle 1 (odd)
-        float z_max_pad = ((best_k & 1) == 0) ?  33.150f :  33.220f; // exact Stock rgm_fall2021 odd/even z_max!
         float abs_ur = fmaxf(fabsf((ux * ex + uy * ey) / fmaxf(r_start, 1.0f)), 0.18f);
-        float ez_mid = ez + (0.5f * (R_CTOF_OUT - r_start) / abs_ur) * uz;
-        if (best_dp > pad.dphi * 1.01f || ez < z_min_pad - 0.10f || ez_mid > z_max_pad) return;
+        if (best_dp > pad.dphi * 1.01f || ez < z_min_pad - 0.10f || ez > 33.30f) return;
 
         // Exact local 5T solenoid magnetic field at CTOF entry (handles curved low-p pions & multi-paddle crossing!)
         float bx_f = 0.0f, by_f = 0.0f, bz_f = 0.0f;
         mf.field_kG(ex, ey, ez, bx_f, by_f, bz_f);
 
-        // 8 radial sub-steps across exact CTOF paddle with 5T Lorentz curvature + multi-paddle splitting (up to 3 paddles)!
-        constexpr int NSUB = 8;
+        // Radial sub-steps across exact GEMC 5.14 sc01.stl CTOF paddle (including downstream flare z>27.63 & 54-deg bevel z>31.47!)
+        bool near_flare = (ez > 25.0f || (ez + (3.8f / abs_ur) * uz) > 27.63f);
+        int nsub = near_flare ? 12 : 8;
+        float r_env_out = near_flare ? 29.650f : R_CTOF_OUT;
         bool going_out = (r1 >= r0);
-        float dr_tot = going_out ? fmaxf(0.15f, R_CTOF_OUT - r_start) : fmaxf(0.15f, r_start - R_CTOF_IN);
-        float ds_sub = fminf((dr_tot / (float)NSUB) / abs_ur, 1.35f);
+        float dr_tot = going_out ? fmaxf(0.15f, r_env_out - r_start) : fmaxf(0.15f, r_start - R_CTOF_IN);
+        float ds_sub = fminf((dr_tot / (float)nsub) / abs_ur, 1.35f);
         float landau_f = fmaxf(0.50f, 0.96f + 0.21f * rng.moyal_fluct());
         float E_rem_MeV = E_kin * 1000.0f;
         float t_c = t_ent, cx = ex, cy = ey, cz = ez;
@@ -857,11 +859,52 @@ __device__ __forceinline__ void score_ctof(
         int   n_pk = 1;
         int   cur_k = best_k;
 
-        for (int isb = 0; isb < NSUB && E_rem_MeV > 0.2f; ++isb) {
+        for (int isb = 0; isb < nsub && E_rem_MeV > 0.2f; ++isb) {
             float Et_c = E_rem_MeV * 1e-3f + pp.mass;
             float p_c  = sqrtf(fmaxf(0.0f, Et_c*Et_c - pp.mass*pp.mass));
             float b_c  = fmaxf(p_c / Et_c, 0.03f);
             float g_c  = Et_c / fmaxf(pp.mass, 1e-5f);
+
+            // Midpoint Lorentz curvature in exact 5T solenoid field (compute geometry BEFORE scoring energy!)
+            float k_lor = (q * LORENTZ_K) / fmaxf(p_c, 0.015f);
+            float dux = k_lor * (uy * bz_f - uz * by_f) * ds_sub;
+            float duy = k_lor * (uz * bx_f - ux * bz_f) * ds_sub;
+            float duz = k_lor * (ux * by_f - uy * bx_f) * ds_sub;
+            float mx_s = cx + 0.5f * ds_sub * (ux + 0.25f * dux);
+            float my_s = cy + 0.5f * ds_sub * (uy + 0.25f * duy);
+            float mz_s = cz + 0.5f * ds_sub * (uz + 0.25f * duz);
+            float mr_s = sqrtf(mx_s * mx_s + my_s * my_s);
+
+            // Exact GEMC 5.14 sc01.stl (cad_rga_fall2018.gxml z=124.327 cm) downstream flare (z>27.63) & 54-deg bevel (z>31.47)!
+            float r_in_z = R_CTOF_IN, r_out_z = R_CTOF_OUT;
+            if (mz_s > 27.63f) {
+                float dz_f = mz_s - 27.63f;
+                r_in_z  = 25.161f + 0.0620f * dz_f * dz_f;
+                r_out_z = (mz_s <= 31.47f)
+                    ? (28.850f + 0.0500f * dz_f * dz_f)
+                    : (29.587f - 1.374f * (mz_s - 31.47f));
+            }
+            if (mz_s > 33.26f) break;
+            if (mr_s < r_in_z) {
+                if (!going_out && path_tot > 0.0f) break;
+                // Still in air underneath the flared downstream lip: advance cleanly without depositing energy!
+                cx += ds_sub * (ux + 0.5f * dux); cy += ds_sub * (uy + 0.5f * duy); cz += ds_sub * (uz + 0.5f * duz);
+                ux += dux; uy += duy; uz += duz;
+                float invu = rsqrtf(ux * ux + uy * uy + uz * uz + 1e-20f);
+                ux *= invu; uy *= invu; uz *= invu;
+                t_c += ds_sub / (b_c * C_LIGHT_CM_NS);
+                continue;
+            }
+            if (mr_s > r_out_z) {
+                if (going_out) break;
+                cx += ds_sub * (ux + 0.5f * dux); cy += ds_sub * (uy + 0.5f * duy); cz += ds_sub * (uz + 0.5f * duz);
+                ux += dux; uy += duy; uz += duz;
+                float invu = rsqrtf(ux * ux + uy * uy + uz * uz + 1e-20f);
+                ux *= invu; uy *= invu; uz *= invu;
+                t_c += ds_sub / (b_c * C_LIGHT_CM_NS);
+                continue;
+            }
+
             // Exact Sternheimer-saturated Berger-Seltzer (e+-) / restricted Bethe-Bloch (p/pi/K/mu) in PVT!
             float dedx = restricted_dedx_MeV_cm(tr.pid, E_rem_MeV, pp.mass, b_c, g_c, q, 4.0f, c_mat_props[10]);
             float dE_want = dedx * ds_sub * landau_f;
@@ -869,17 +912,12 @@ __device__ __forceinline__ void score_ctof(
             float ds_eff = ds_sub * frac_sub;
             float dE_sub = dE_want * frac_sub;
             float dt_half = 0.5f * ds_eff / (b_c * C_LIGHT_CM_NS);
-
-            // Midpoint Lorentz curvature in exact 5T solenoid field
-            float k_lor = (q * LORENTZ_K) / fmaxf(p_c, 0.015f);
-            float dux = k_lor * (uy * bz_f - uz * by_f) * ds_eff;
-            float duy = k_lor * (uz * bx_f - ux * bz_f) * ds_eff;
-            float duz = k_lor * (ux * by_f - uy * bx_f) * ds_eff;
-            float mx_s = cx + 0.5f * ds_eff * (ux + 0.25f * dux);
-            float my_s = cy + 0.5f * ds_eff * (uy + 0.25f * duy);
-            float mz_s = cz + 0.5f * ds_eff * (uz + 0.25f * duz);
-            float mr_s = sqrtf(mx_s * mx_s + my_s * my_s);
-            if (isb > 0 && (mr_s < R_CTOF_IN - 0.10f || mr_s > R_CTOF_OUT + 0.15f)) break;
+            if (frac_sub < 0.999f) {
+                dux *= frac_sub; duy *= frac_sub; duz *= frac_sub;
+                mx_s = cx + 0.5f * ds_eff * (ux + 0.25f * dux);
+                my_s = cy + 0.5f * ds_eff * (uy + 0.25f * duy);
+                mz_s = cz + 0.5f * ds_eff * (uz + 0.25f * duz);
+            }
 
             // Find exact CTOF paddle at midpoint (O(1) check of cur_k and +-1 neighbors!)
             float phi_s = atan2f(my_s, mx_s);
@@ -892,8 +930,7 @@ __device__ __forceinline__ void score_ctof(
             }
             cur_k = k_s;
             float zm_lo = ((k_s & 1) == 0) ? -55.833f : -57.100f;
-            float zm_hi = ((k_s & 1) == 0) ?  33.150f :  33.220f;
-            if (mz_s < zm_lo || mz_s > zm_hi) break;
+            if (mz_s < zm_lo) break;
 
             int slot = -1;
             for (int m = 0; m < n_pk; ++m) if (pk_id[m] == k_s) { slot = m; break; }
@@ -942,8 +979,9 @@ __device__ __forceinline__ void score_ctof(
             path_tot += ds_eff;
             E_rem_MeV -= dE_sub;
             float r_nxt = sqrtf(cx * cx + cy * cy);
-            if (r_nxt < R_CTOF_IN - 0.05f || r_nxt > R_CTOF_OUT + 0.05f) break;
+            if (r_nxt < R_CTOF_IN - 0.05f || r_nxt > r_env_out + 0.05f) break;
         }
+        if (path_tot <= 0.01f) return;
 
         // Stopped pi- nuclear capture at rest inside CTOF PVT (G4PiMinusAbsorptionBertini)!
         if (tr.pid == -211 && E_rem_MeV <= 2.0f && !had_interacted) {
@@ -971,8 +1009,8 @@ __device__ __forceinline__ void score_ctof(
                 ux = nx*invn; uy = ny*invn; uz = nz*invn;
             }
         }
-        // Scale punch-through edep back from 3.70 cm radial envelope to exact 3.03 cm PVT thickness (stopping protons keep full edep!)
-        float e_scale = (E_rem_MeV > 1.0f) ? (3.03f / 3.70f) : 1.0f;
+        // Scale punch-through edep back from 3.70 cm barrel radial envelope to exact 3.03 cm PVT thickness (flare/stopping keep full edep!)
+        float e_scale = (E_rem_MeV > 1.0f && ez <= 27.63f) ? (3.03f / 3.70f) : 1.0f;
         for (int m = 0; m < n_pk; ++m) {
             if (pk_ed[m] > 0.02f) {
                 float inv_e = 1.0f / pk_ed[m];

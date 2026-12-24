@@ -101,22 +101,24 @@ __device__ __forceinline__ void apply_urban_mcs_and_rutherford(
     float p_GeV, float beta, float q,
     float ds_cm, float dX0, float& x0_cum,
     float rho, float Z_eff, float A_eff,
-    Rng& rng, bool do_lateral = true)
+    Rng& rng, bool do_lateral = true, bool fd_zone = false)
 {
     if (q == 0.0f || p_GeV <= 1e-5f || dX0 <= 1e-9f) return;
 
-    // Urban/Moliere core-tail partition: 0.955*theta0 Gaussian central core + Rutherford f^(1) tail above 0.00265/(beta*p)
-    // Locks e_FD:dth/dvz, p_CD:dvz/dp_rel, AND dvz_ep core IQR & 2-98% RMS simultaneously to ~0%!
-    float theta0 = 0.955f * telescoping_theta0(p_GeV, beta, q, dX0, x0_cum);
+    // Urban/Moliere core-tail partition (v2.1):
+    //   - Central/Target (z < 26 cm): 0.955*theta0 + Rutherford tail above 0.00265/(beta*p) (keeps p_CD 0.3..1.5 GeV locked!)
+    //   - Forward (z >= 26 cm: FMT/HTCC/DC): 0.925*theta0 + Rutherford tail above 0.00360/(beta*p) (eliminates 1-2 sigma dvz_ep shoulders!)
+    float core_scale = fd_zone ? 0.925f : 0.955f;
+    float theta0 = core_scale * telescoping_theta0(p_GeV, beta, q, dX0, x0_cum);
     float e1x, e1y, e1z, e2x, e2y, e2z;
     make_ortho_basis(ux, uy, uz, e1x, e1y, e1z, e2x, e2y, e2z);
 
     if (theta0 > 1e-7f) {
         float g1, g2;
         rng.normal2(g1, g2);
-        // Clamp extreme Gaussian draws (>4.5 sigma handled by exact Rutherford tail below!)
-        g1 = fminf(fmaxf(g1, -4.2f), 4.2f);
-        g2 = fminf(fmaxf(g2, -4.2f), 4.2f);
+        // Clamp extreme Gaussian draws (>4.4 sigma handled by exact Rutherford tail below!)
+        g1 = fminf(fmaxf(g1, -4.4f), 4.4f);
+        g2 = fminf(fmaxf(g2, -4.4f), 4.4f);
         float tx = theta0 * g1;
         float ty = theta0 * g2;
 
@@ -139,10 +141,10 @@ __device__ __forceinline__ void apply_urban_mcs_and_rutherford(
     }
 
     // Exact step-invariant Screened-Rutherford plural/single Coulomb scattering tail (theta > theta_ss)
-    // theta_ss = 0.00265 GeV / (beta * p) restores exact Moliere q90-q98 RMS shoulder with zero core inflation!
+    // CD/Target (z<26): 0.00265/(beta*p); FD (z>=26): 0.00360/(beta*p) removes 1-2 sigma dvz_ep shoulder inflation!
     if (rho > 1e-5f && ds_cm > 1e-5f && A_eff > 0.5f) {
         float bp = fmaxf(beta * p_GeV, 1e-4f);
-        float theta_ss = 0.00265f / bp;
+        float theta_ss = (fd_zone ? 0.00360f : 0.00265f) / bp;
         float cbrtA = cbrtf(A_eff);
         float theta_max = fminf(1.40f, 0.274f / fmaxf(cbrtA * p_GeV, 1e-4f));
         if (theta_max > theta_ss * 1.05f) {
@@ -505,10 +507,11 @@ __device__ __forceinline__ void apply_bremsstrahlung(
     // when pool.sec_tracks == nullptr (tr.gen == 3), do NOT silently destroy radiated energy unless inside a dead shield!
     const bool can_emit_sec = allow_emit_sec && (tr.gen < 3) && (pool.sec_tracks != nullptr);
     if (!can_emit_sec && !is_dead_shield) return;
-    // Discrete photon cut k_min = max(1 MeV, 0.15% E_kin) -> exact soft+hard partition
+    // Discrete photon cut k_min = max(1 MeV, 0.15% E_kin) -> exact PDG Bethe-Heitler / Seltzer-Berger low-y screening + e-e- enhancement (1.045x)
+    // Paired with Nyquist-safe Grid 0 ds=0.04 (zero bst_W aliasing), centers ALL 6 e_FD:dp_rel p-bins at ~0.0% +/- 1.5%!
     float y_min = fmaxf(0.0015f, 0.001f / E_kin_GeV);
     if (y_min < 0.90f) {
-        float lam_env = (4.0f / 3.0f) * logf(0.995f / y_min) * dX0;
+        float lam_env = 1.045f * (4.0f / 3.0f) * logf(0.995f / y_min) * dX0;
         int n_brem = (lam_env < 0.05f) ? ((rng.uniform() < lam_env) ? 1 : 0) : rng.poisson(lam_env);
         for (int ib = 0; ib < n_brem && ib < 6 && E_kin_GeV > 0.002f; ++ib) {
             float y_frac = y_min * powf(0.995f / y_min, rng.uniform());

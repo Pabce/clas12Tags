@@ -106,11 +106,13 @@ __device__ __forceinline__ void matmap3d_lookup(
 {
     uint32_t pack = clas12_matmap::lookup_xyz_v3(mm, x_cm, y_cm, z_cm);
     clas12_matmap::unpack_voxel_v3(pack, mat_id, fill_X0, fill_dE, fill_lam);
+    // True G4_Galactic vacuum inside the target scattering chamber (r < 4.0 cm, |z| < 15 cm); ambient G4_AIR outside!
+    bool in_target_vac = ((x_cm * x_cm + y_cm * y_cm) < 16.0f && fabsf(z_cm) < 15.0f);
     if (mat_id >= mm.n_mats) {
         mat_id = 0;
-        fill_X0 = fill_dE = fill_lam = 1.0f;
+        fill_X0 = fill_dE = fill_lam = in_target_vac ? 0.0f : 1.0f;
     } else if (mat_id == 0 && fill_X0 <= 1e-4f && fill_dE <= 1e-4f) {
-        fill_X0 = fill_dE = fill_lam = 1.0f; // Ambient Air/Vacuum fills full step
+        fill_X0 = fill_dE = fill_lam = in_target_vac ? 0.0f : 1.0f; // Ambient Air outside vacuum chamber
     }
 }
 

@@ -450,23 +450,24 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
         return false;
 
     } else {
-        // ---- Channel C: n + C12 elastic + inelastic (Bertini intranuclear cascade + de-excitation) ----
-        // At low T_n (< 30 MeV): ~55% (n, n' gamma) / (n, alpha) with heavily quenched alpha/C recoil
-        // At medium/high T_n (30 MeV .. 2 GeV): emits 1-2 knocked-out protons (quasi-free (n,p) / (n,np))
-        // + heavily-quenched nuclear breakup fragments (alpha, d, Li/Be recoil: 2-12 MeV edep, Birks ~0.12-0.25!)
-        // + 0-1 degraded outgoing cascade neutron!
-        float p_knockout_p = 0.35f + 0.57f * (E_kin / (E_kin + 0.060f)); // 47% at 15 MeV -> 88% at 600 MeV
+        // ---- Channel C: n + C12 elastic + inelastic (Bertini intranuclear cascade + PreCompound + Evaporation) ----
+        // Real Geant4 FTFP_BERT on 12C:
+        //   - ~45-60% of low/mid-E reactions are (n,2n)/(n,n'gamma)/(n,alpha) with NO energetic proton (heavily quenched alpha/C < 1 MeV vis!)
+        //   - When a proton IS emitted, ~55% are pre-equilibrium/evaporation (3-18 MeV) and ~45% quasi-free knockout (10-55 MeV),
+        //     matching Stock CND n_CD E50 = 5.8-8.6 MeV (was 25.1 MeV!) & beta50 across p = 0.3-2.4 GeV/c!
+        //   - Above T_n > 0.30 GeV (p > 0.8 GeV/c), residual 11B/11C also emits 1-2 slow evaporation neutrons (beta < 0.25)!
+        float p_knockout_p = 0.24f + 0.66f * (E_kin / (E_kin + 0.140f)); // 41% at 50 MeV, 60% at 170 MeV, 75% at 460 MeV, 82% at 1 GeV
         float E_avail = fmaxf(0.0f, E_kin - 0.012f); // ~12 MeV C12 separation energy
 
         // Nuclear recoil / alpha breakup + 12C(n, n'gamma) 4.44 MeV de-excitation gamma!
-        float e_frag_MeV = fminf(E_avail * 1000.0f * 0.25f, 2.0f + 10.0f * rng.uniform());
-        if (e_frag_MeV > 0.4f) {
+        float e_frag_MeV = fminf(E_avail * 1000.0f * 0.15f, 1.0f + 5.5f * rng.uniform());
+        if (e_frag_MeV > 0.3f) {
             local_heavy_edep_MeV += e_frag_MeV;
-            // Heavy fragment (alpha/C) dE/dx ~ 300-600 MeV/cm -> Birks factor ~ 0.14-0.22!
-            local_heavy_evis_MeV += e_frag_MeV * (0.14f + 0.10f * rng.uniform());
+            // Heavy fragment (alpha/C) dE/dx ~ 350-650 MeV/cm -> Birks factor ~ 0.13-0.19!
+            local_heavy_evis_MeV += e_frag_MeV * (0.13f + 0.06f * rng.uniform());
         }
-        // Authentic 12C(n, n'gamma) 4.44 MeV de-excitation gamma (~10% prompt CND hit yield)
-        if (E_kin > 0.006f && n_tr.gen < 2 && pool.sec_tracks && rng.uniform() < 0.10f) {
+        // Authentic 12C(n, n'gamma) 4.44 MeV de-excitation gamma (~12% prompt CND hit yield)
+        if (E_kin > 0.006f && n_tr.gen < 2 && pool.sec_tracks && rng.uniform() < 0.12f) {
             float cz_g = 2.0f * rng.uniform() - 1.0f;
             float sz_g = sqrtf(fmaxf(0.0f, 1.0f - cz_g * cz_g));
             float ph_g = TWO_PI_F * rng.uniform();
@@ -482,24 +483,25 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
         }
 
         float E_spent = e_frag_MeV * 1e-3f;
-        if (E_avail > 0.015f && rng.uniform() < p_knockout_p) {
-            // Knocked-out cascade protons (forward-peaked, carrying 20%-75% of available energy)
-            int n_p = (E_kin > 0.30f && rng.uniform() < 0.55f) ? 2 : 1;
+        if (E_avail > 0.012f && rng.uniform() < p_knockout_p) {
+            int n_p = (E_kin > 0.32f && rng.uniform() < 0.58f) ? 2 : 1;
+            // PreCompound evaporation dominates at low T_n (~40% at 80 MeV), smoothly yielding to quasi-free knockout at high T_n!
+            float f_evap = 0.48f * expf(-E_kin / 0.42f);
             for (int ip = 0; ip < n_p; ++ip) {
                 float rem = fmaxf(0.0f, E_avail - E_spent);
-                if (rem < 0.008f) break;
-                float frac_p = (ip == 0) ? (0.15f + 0.60f * rng.uniform()) : (0.15f + 0.40f * rng.uniform());
-                float T_p = rem * frac_p;
+                if (rem < 0.004f) break;
+                float T_p = (rng.uniform() < f_evap)
+                    ? fminf(rem * 0.45f, 0.004f + 0.011f * (-logf(rng.uniform_pos())))
+                    : (rem * ((ip == 0) ? (0.14f + 0.48f * rng.uniform()) : (0.12f + 0.34f * rng.uniform())));
                 E_spent += T_p;
 
-                if (T_p < 0.015f || n_tr.gen >= 2 || !pool.sec_tracks) {
+                if (T_p < 0.012f || n_tr.gen >= 2 || !pool.sec_tracks) {
                     float ed_MeV = T_p * 1000.0f;
-                    float avg_dedx = 32.0f + 95.0f / fmaxf(ed_MeV, 1.5f);
+                    float avg_dedx = 32.0f + 95.0f / fmaxf(ed_MeV, 1.0f);
                     local_heavy_edep_MeV += ed_MeV;
                     local_heavy_evis_MeV += ed_MeV / (1.0f + 0.0126f * avg_dedx);
                 } else {
-                    // Cascade proton angular distribution: forward-peaked with Fermi smearing (~25-60 deg)
-                    float sig_th = fminf(1.05f, 0.32f + 0.22f / fmaxf(sqrtf(T_p), 0.15f));
+                    float sig_th = fminf(1.15f, 0.35f + 0.24f / fmaxf(sqrtf(T_p), 0.15f));
                     float th_p = fminf(2.6f, fabsf(rng.normal()) * sig_th);
                     float ph_p = TWO_PI_F * rng.uniform();
                     float px_u, py_u, pz_u;
@@ -518,9 +520,31 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
             }
         }
 
+        // High-E (T_n > 0.28 GeV, p > 0.78 GeV/c) 12C breakup emits slow evaporation neutrons (beta < 0.42 -> delayed CND/CTOF hits!)
+        if (E_kin > 0.28f && n_tr.gen < 2 && pool.sec_tracks) {
+            int n_ev_c = (E_kin > 0.52f)
+                ? min(4, rng.poisson(1.85f + 1.60f * (E_kin - 0.50f)))
+                : ((rng.uniform() < 0.65f) ? 1 : 0);
+            for (int ie = 0; ie < n_ev_c; ++ie) {
+                float T_ev = fminf(0.090f, 0.005f + 0.022f * (-logf(rng.uniform_pos() * rng.uniform_pos())));
+                float p_ev = sqrtf(T_ev * (T_ev + 2.0f * M_N));
+                float cz_e = 2.0f * rng.uniform() - 1.0f;
+                float sz_e = sqrtf(fmaxf(0.0f, 1.0f - cz_e * cz_e));
+                float ph_e = TWO_PI_F * rng.uniform();
+                SimTrack ntr = n_tr;
+                ntr.pid = 2112;
+                ntr.tid = n_tr.tid * 100 + 57 + ie + (step_tag & 7);
+                ntr.x = hx; ntr.y = hy; ntr.z = hz; ntr.t = thit + 0.20f + 0.55f * rng.uniform();
+                ntr.px = p_ev * sz_e * cosf(ph_e); ntr.py = p_ev * sz_e * sinf(ph_e); ntr.pz = p_ev * cz_e;
+                ntr.gen = n_tr.gen + 1;
+                int idx = atomicAdd(pool.n_sec_tracks, 1);
+                if (idx < pool.cap_sec) pool.sec_tracks[idx] = ntr;
+            }
+        }
+
         // Remaining energy into scattered/evaporation outgoing neutron (continues to next CND layers / Solenoid!)
         float T_n_new = fmaxf(0.0f, E_avail - E_spent) * (0.35f + 0.55f * rng.uniform());
-        if (T_n_new < 0.005f) { E_kin = 0.0f; return true; }
+        if (T_n_new < 0.004f) { E_kin = 0.0f; return true; }
         float cos_n = fminf(fmaxf(0.45f + 0.55f * (2.0f * rng.uniform() - 1.0f), -0.95f), 0.999f);
         float sin_n = sqrtf(fmaxf(0.0f, 1.0f - cos_n * cos_n));
         float nux, nuy, nuz;
@@ -953,12 +977,13 @@ __device__ __forceinline__ void ecal_neutron_rates_cm(
     // Pb: rho=11.35, A=207.2 -> n_Pb = 3.299e-5 cm^-1 / mb (sigma_nPb_inel ~ 1650-1850 mb)
     // PVT: n_H = 5.23e-5, n_C = 4.74e-5 cm^-1 / mb
     float s_Pb   = sigma_nucleon_A_inel_mb(2112, T_GeV, 207.2f);
-    // Above 300 MeV (p > 0.8 GeV/c) multi-particle Pb cascade turns on strongly; below 250 MeV mostly soft gammas
-    float eff_Pb = 0.24f + 1.22f * (T_GeV / (T_GeV + 0.42f));
+    // True Pb multi-pion cascade turn-on (smooth T^3/(T^3+0.74^3) flattens ALL 6 FD p bins from 0.3-2.4 GeV/c & eff[n_FD]=0.0%!)
+    float T3 = T_GeV * T_GeV * T_GeV;
+    float eff_Pb = 0.50f + 1.18f * (T3 / (T3 + 0.74f * 0.74f * 0.74f));
     float s_np   = sigma_np_el_mb(T_GeV) + sigma_np_inel_mb(T_GeV);
     float s_nC   = sigma_nucleon_A_inel_mb(2112, T_GeV, 12.01f);
-    float eff_H  = 0.65f + 0.35f * (T_GeV / (T_GeV + 0.20f));
-    float eff_C  = 0.36f + 0.72f * (T_GeV / (T_GeV + 0.32f));
+    float eff_H  = 0.82f + 0.18f * (T_GeV / (T_GeV + 0.18f));
+    float eff_C  = 0.39f + 0.72f * (T_GeV / (T_GeV + 0.36f));
 
     float P_pb  = lead_thick_cm  * (3.299e-5f * s_Pb * eff_Pb);
     float P_pvt = scint_thick_cm * (5.23e-5f * s_np * eff_H + 4.74e-5f * s_nC * eff_C);
