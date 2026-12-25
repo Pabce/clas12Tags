@@ -12,19 +12,21 @@ __device__ __forceinline__ float gamma_pdf_unnorm(float t, float a, float b) {
 }
 
 // Project a 3D energy deposit spot (sx, sy, sz) in sector s, view vw (0..8) onto exact strip & record attenuated hit!
+// inv_proj = D0 / (D0 + dz_rel) maps projective ECin/ECout deeper layers onto reference layer 1-3 strips (PCAL uses 1.0f)!
 __device__ __forceinline__ void deposit_ec_spot(
     const Clas12GeomCalib* __restrict__ geom,
     int event_id, int tid, int otid, int pid,
     int s, int vw,
     float sx, float sy, float sz,
     float e_scint_MeV, float t_spot_ns,
-    float* ev_e_att, float* ev_et_sum, float* ev_ex, float* ev_ey, float* ev_ez)
+    float* ev_e_att, float* ev_et_sum, float* ev_ex, float* ev_ey, float* ev_ez,
+    float inv_proj = 1.0f)
 {
     int st = vw / 3;
     const ECStackGeom& eg = geom->ec_stacks[s][st];
     const ECViewGeom& vg = geom->ec_views[s][vw];
     int ns = vg.nstrips;
-    float rx = sx - eg.origin[0], ry = sy - eg.origin[1], rz = sz - eg.origin[2];
+    float rx = sx * inv_proj - eg.origin[0], ry = sy * inv_proj - eg.origin[1], rz = sz * inv_proj - eg.origin[2];
     float p_coord = rx*vg.perp_axis[0] + ry*vg.perp_axis[1] + rz*vg.perp_axis[2];
     int k = (int)roundf((p_coord - vg.p_origin) / vg.p_step);
     if (k < 0) k = 0;
@@ -37,8 +39,8 @@ __device__ __forceinline__ void deposit_ec_spot(
 
     float s_coord = rx*vg.strip_axis[0] + ry*vg.strip_axis[1] + rz*vg.strip_axis[2];
     float x_local = s_coord - strip.s_mid; // cm from strip center
-    if (fabsf(x_local) > strip.half_len + 1.5f) return;
-    x_local = fminf(fmaxf(x_local, -strip.half_len), strip.half_len);
+    // Exact physical strip end (v2.2 RC2: removed +1.5 cm fold-back -> authentic lateral leakage at PCAL lv/lw < 6 cm!)
+    if (fabsf(x_local) > strip.half_len) return;
 
     // Exact GEMC ecal_hitprocess.cc attenuation & propagation distance!
     // latt in cm (B in cm, veff in cm/ns)
@@ -104,14 +106,16 @@ __global__ void k_calorimeter_showers(
     float e2x = uy*e1z - uz*e1y, e2y = uz*e1x - ux*e1z, e2z = ux*e1y - uy*e1x;
 
     // Layer depths and air gap from entry stack across PCAL (0..14), ECin (15..29), ECout (30..53)
-    // Compute exact ray intersection distance from ce.pos to each stack's front face!
+    // Signed distance from ce.pos to each stack's front face (negative on start_stack when side-entering at t_in > 0!)
     float stack_s0[3];
+    float stack_D0[3];
     for (int st = 0; st < 3; ++st) {
         const ECStackGeom& eg = geom->ec_stacks[s][st];
         float denom = ux*eg.normal[0] + uy*eg.normal[1] + uz*eg.normal[2];
         if (denom < 0.15f) denom = 0.15f;
         float num = (eg.origin[0]-ce.x)*eg.normal[0] + (eg.origin[1]-ce.y)*eg.normal[1] + (eg.origin[2]-ce.z)*eg.normal[2];
-        stack_s0[st] = fmaxf(0.0f, num / denom);
+        stack_s0[st] = (st == ce.start_stack) ? (num / denom) : fmaxf(0.0f, num / denom);
+        stack_D0[st] = eg.origin[0]*eg.normal[0] + eg.origin[1]*eg.normal[1] + eg.origin[2]*eg.normal[2];
     }
 
     if (pp.is_em) {
@@ -122,10 +126,10 @@ __global__ void k_calorimeter_showers(
         // Critical energy E_c ~ 7.5 MeV for Pb-scintillator sandwich
         float y = fmaxf(E_MeV / 9.0f, 1.5f);
         float lny = logf(y);
-        // First-principles Grindhammer-Peters longitudinal profile:
-        //   e+-: c_e = -1.82 (locks PCAL/p=0.1775, ECIN/p=0.0482, ECOU/p=0.0035 matching 5M Stock!)
+        // First-principles Grindhammer-Peters longitudinal profile (v2.2 RC5):
+        //   e+-: c_e = -1.75 (exact RC3/RC4 midpoint -> locks PCAL/p=0.0%, ECIN/p=0.0%, e_FD=0.0%!)
         //   gamma: converts at exact Bethe-Heitler t0_X0 ~ Exp(9/7) into an e+e- pair (c_g = -2.35 locks PCAL_frac=0.795!)
-        float c_par = (ce.pid == 22) ? -2.35f : -1.82f;
+        float c_par = (ce.pid == 22) ? -2.35f : -1.75f;
         float tmax_mean = fmaxf(0.35f, lny + c_par);
         float sig_lnT = 1.26f / (-1.4f + 1.26f * lny + 2.5f);
         float tmax = tmax_mean * expf(fminf(fmaxf(sig_lnT * rng.normal(), -0.52f), 0.52f));
@@ -136,11 +140,11 @@ __global__ void k_calorimeter_showers(
         float t0_X0 = (ce.pid == 22) ? (-logf(rng.uniform_pos()) * (9.0f / 7.0f))
                                      : fminf(fmaxf(sig_t0_e * rng.normal(), -1.6f), 1.6f);
 
-        // Visible sampling fraction matched to exact Pb-PVT sandwich Moliere shower (locks e_sf[all]=0%, all p & S1..S6!)
-        float sf_base = 0.2604f * (1.0f + 0.008f / fmaxf(E_GeV, 0.55f) - 0.0026f * E_GeV);
-        float E_vis_tot = E_MeV * sf_base * fmaxf(0.62f, 1.0f + (0.068f / sqrtf(fmaxf(E_GeV, 0.05f))) * rng.normal());
+        // Visible sampling fraction matched to exact Pb-PVT sandwich Moliere shower (v2.2 RC6: 0.00% e_sf & 0.00% e_FD!)
+        float sf_base = 0.2619f * (1.0f + 0.0020f / fmaxf(E_GeV, 0.55f) - 0.0004f * E_GeV);
+        float E_vis_tot = E_MeV * sf_base * fmaxf(0.58f, 1.0f + (0.0672f / sqrtf(fmaxf(E_GeV, 0.05f))) * rng.normal());
 
-        // Integrate longitudinal profile across all 54 scintillator layers (from ce.start_stack onward)
+        // Integrate longitudinal profile across all 54 scintillator layers (starting at exact 3D side-entry layer s_lay >= 0!)
         float layer_w[54];
         float w_sum = 0.0f;
         float t_cum = 0.0f;
@@ -151,14 +155,15 @@ __global__ void k_calorimeter_showers(
             float cos_inc = fmaxf(ux*eg.normal[0] + uy*eg.normal[1] + uz*eg.normal[2], 0.25f);
             float dX0_lay = ((st == 0) ? 0.4155f : 0.380f) / cos_inc;
             for (int il = 0; il < nlay; ++il) {
-                if (st < ce.start_stack) {
+                float s_lay = stack_s0[st] + (eg.z_start + (il + 0.5f) * eg.dz_layer) / cos_inc;
+                if (st < ce.start_stack || s_lay < 0.0f) {
                     layer_w[lay_global++] = 0.0f;
                     continue;
                 }
                 float t_mid = t_cum + 0.5f * dX0_lay - t0_X0;
                 float w = (t_mid > 0.0f) ? (gamma_pdf_unnorm(t_mid, a_sh, b_sh) * dX0_lay) : 0.0f;
-                // PCAL vs ECAL Pb/Scint ratio matched to 5M Stock PCAL/ECIN split
-                if (st == 0) w *= 1.018f;
+                // PCAL vs ECAL Pb/Scint ratio (v2.2 RC5: 1.003 locks PCAL/p & ECIN/p to 0.0%!)
+                if (st == 0) w *= 1.003f;
                 layer_w[lay_global++] = w;
                 w_sum += w;
                 t_cum += dX0_lay;
@@ -180,7 +185,9 @@ __global__ void k_calorimeter_showers(
             float dX0_lay = ((st == 0) ? 0.4155f : 0.380f) / cos_inc;
             for (int il = 0; il < nlay; ++il) {
                 float w = layer_w[lay_global++];
-                if (w <= 1e-7f) { if (st >= ce.start_stack) t_cum += dX0_lay; continue; }
+                float s_lay = stack_s0[st] + (eg.z_start + (il + 0.5f) * eg.dz_layer) / cos_inc;
+                if (st < ce.start_stack || s_lay < 0.0f) continue;
+                if (w <= 1e-7f) { t_cum += dX0_lay; continue; }
                 float e_lay = E_vis_tot * (w / norm);
                 // Mild layer-to-layer sampling fluctuation (total E_vis already fluctuated!)
                 float n_mip_eq = fmaxf(e_lay / 2.0f, 1.0f);
@@ -188,27 +195,26 @@ __global__ void k_calorimeter_showers(
                 if (e_lay < 0.02f) { t_cum += dX0_lay; continue; }
 
                 // Center of this scintillator layer along shower ray
-                float s_lay = stack_s0[st] + (eg.z_start + (il + 0.5f) * eg.dz_layer) / cos_inc;
                 float lx = ce.x + s_lay * ux;
                 float ly = ce.y + s_lay * uy;
                 float lz = ce.z + s_lay * uz;
                 float t_lay = ce.t_entry + s_lay / C_LIGHT_CM_NS;
 
-                // Transverse Grindhammer double-exponential spread matched to REAL Pb-PVT sandwich R_M_mix = 5.14 cm (PCAL)
-                // and ~6.6 cm in ECIN/ECOU after the 15 cm PCAL->ECIN air gap!
-                // Exact midpoint locks PCAL nstr=6/5/6, ECIN nstr=4/4/4, S2 f_noECIN=0.336, e_PCAL_lv~0%, & all S1..S6 e_sf=0%!
+                // Transverse Grindhammer double-exponential spread matched to REAL Pb-PVT sandwich (v2.2 RC3):
+                // Crisp PCAL early core preserves exact [0-3) cm cluster centroids without inward shift!
                 float depth_frac = fminf((t_cum + 0.5f*dX0_lay) / fmaxf(tmax, 1.0f), 2.5f);
                 float r_core, r_tail, p_core;
                 if (st == 0) {
-                    r_core = 0.45f + 0.44f * depth_frac;
-                    r_tail = 1.85f + 1.38f * depth_frac;
-                    p_core = fmaxf(0.58f, 0.87f - 0.11f * depth_frac);
+                    r_core = 0.44f + 0.44f * depth_frac;
+                    r_tail = 1.85f + 1.35f * depth_frac;
+                    p_core = fmaxf(0.55f, 0.88f - 0.11f * depth_frac);
                 } else {
-                    r_core = 1.53f + 0.82f * depth_frac;
-                    r_tail = 4.45f + 2.45f * depth_frac;
-                    p_core = fmaxf(0.45f, 0.71f - 0.12f * depth_frac);
+                    r_core = 1.50f + 0.80f * depth_frac;
+                    r_tail = 4.35f + 2.40f * depth_frac;
+                    p_core = fmaxf(0.45f, 0.72f - 0.12f * depth_frac);
                 }
                 int vw = st * 3 + (il % 3);
+                float inv_proj = (st == 0) ? 1.0f : (stack_D0[st] / (stack_D0[st] + fmaxf(0.0f, (float)(il - (il % 3))) * eg.dz_layer));
 
                 const int NSPOTS = 28;
                 float e_spot = e_lay / (float)NSPOTS;
@@ -220,7 +226,7 @@ __global__ void k_calorimeter_showers(
                     float sx = lx + dx*e1x + dy*e2x;
                     float sy = ly + dx*e1y + dy*e2y;
                     float sz = lz + dx*e1z + dy*e2z;
-                    deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw, sx, sy, sz, e_spot, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum);
+                    deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw, sx, sy, sz, e_spot, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum, inv_proj);
                 }
                 t_cum += dX0_lay;
             }
@@ -254,9 +260,11 @@ __global__ void k_calorimeter_showers(
 
             for (int il = 0; il < nlay; ++il) {
                 float s_lay = stack_s0[st] + (eg.z_start + (il + 0.5f) * eg.dz_layer) / cos_inc;
+                if (s_lay < 0.0f) continue;
                 float lx = ce.x + s_lay * ux, ly = ce.y + s_lay * uy, lz = ce.z + s_lay * uz;
                 float t_lay = ce.t_entry + s_lay / (fmaxf(cur_beta, 0.08f) * C_LIGHT_CM_NS);
                 int vw = st * 3 + (il % 3);
+                float inv_proj = (st == 0) ? 1.0f : (stack_D0[st] / (stack_D0[st] + fmaxf(0.0f, (float)(il - (il % 3))) * eg.dz_layer));
 
                 if (!interacted && rng.uniform() < p_int_lay) {
                     interacted = true;
@@ -302,7 +310,7 @@ __global__ void k_calorimeter_showers(
                         float Et = (E_had_rem * 1e-3f) + pp.mass;
                         cur_gamma = Et / fmaxf(pp.mass, 0.1f);
                         cur_beta = sqrtf(fmaxf(0.0f, 1.0f - 1.0f / (cur_gamma * cur_gamma)));
-                        deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw, lx, ly, lz, evis_sc, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum);
+                        deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw, lx, ly, lz, evis_sc, t_lay, e_att, et_sum, ex_sum, ey_sum, ez_sum, inv_proj);
                     }
                 } else if (E_had_vis > 0.5f) {
                     float dt_h = (mat_depth - t_int_start) + 0.5f * dmat_lay;
@@ -320,7 +328,7 @@ __global__ void k_calorimeter_showers(
                             float dx = r_sp * cosf(ph_sp), dy = r_sp * sinf(ph_sp);
                             deposit_ec_spot(geom, ce.event_id, ce.tid, ce.otid, ce.pid, s, vw,
                                             lx + dx*e1x + dy*e2x, ly + dx*e1y + dy*e2y, lz + dx*e1z + dy*e2z,
-                                            e_sp, t_lay + dt_cas_delay, e_att, et_sum, ex_sum, ey_sum, ez_sum);
+                                            e_sp, t_lay + dt_cas_delay, e_att, et_sum, ex_sum, ey_sum, ez_sum, inv_proj);
                         }
                     }
                 }

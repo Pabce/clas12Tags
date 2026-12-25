@@ -424,7 +424,7 @@ struct Clas12GpuSimulator::Impl {
         bytes += ((size_t)cap_tracks + (size_t)3 * cap_tracks_sec) * sizeof(SimTrack) + 12;
 
         pool.cap_dc   = max_events * 320;
-        pool.cap_ftof = max_events * 36;
+        pool.cap_ftof = max_events * 64;
         pool.cap_ec   = max_events * 320;
         pool.cap_calo = max_events * 36;
         pool.cap_htcc = max_events * 10;
@@ -712,45 +712,38 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     CUDA_CHECK(cudaStreamSynchronize(d.stream));
     double ms_h2d = elapsed_ms(t_h2d0);
 
-    // 2) GPU Transport (4 generations: gen0 primary + gen1..3 real delta-rays/brem/Compton/pairs/albedo)
+    // 2) GPU Transport (6 generations: gen0 primary + gen1..5 ping-pong for real Forward EM pre-showers in LTCC/Torus/Beamline!)
     CUDA_CHECK(cudaEventRecord(d.ev0, d.stream));
     int total_tracks = n_prim;
-    if (n_prim > 0) {
-        d.pool.sec_tracks = d.d_gen1; d.pool.n_sec_tracks = d.d_n_gen1; d.pool.cap_sec = d.cap_tracks_sec;
-        int blk = 128, grd = (n_prim + blk - 1) / blk;
+    static constexpr uint64_t GEN_SEEDS[6] = {
+        0x0ULL,
+        0xabcdef1234567890ULL,
+        0x13579bdf2468ace0ULL,
+        0xfedcba9876543210ULL,
+        0x243f6a8885a308d3ULL,
+        0x13198a2e03707344ULL
+    };
+    SimTrack* cur_buf = d.d_gen0;
+    int cur_n = n_prim;
+    SimTrack* sec_bufs[2] = {d.d_gen1, d.d_gen2};
+    int*      sec_cnts[2] = {d.d_n_gen1, d.d_n_gen2};
+    for (int g = 0; g < 6 && cur_n > 0; ++g) {
+        if (g > 0) total_tracks += cur_n;
+        bool has_next = (g < 5);
+        SimTrack* nxt_buf = has_next ? sec_bufs[g & 1] : nullptr;
+        int*      nxt_cnt = has_next ? sec_cnts[g & 1] : nullptr;
+        if (has_next) CUDA_CHECK(cudaMemsetAsync(nxt_cnt, 0, 4, d.stream));
+        d.pool.sec_tracks   = nxt_buf;
+        d.pool.n_sec_tracks = nxt_cnt;
+        d.pool.cap_sec      = has_next ? d.cap_tracks_sec : 0;
+        int blk = 128, grd = (cur_n + blk - 1) / blk;
         k_transport_tracks<<<grd, blk, 0, d.stream>>>(
-            d.d_gen0, n_prim, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base, -1.0f);
-    }
-    int n_g1 = 0, n_g2 = 0, n_g3 = 0;
-    CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[16], d.d_n_gen1, 4, cudaMemcpyDeviceToHost, d.stream));
-    CUDA_CHECK(cudaStreamSynchronize(d.stream));
-    n_g1 = std::min((int)d.h_counters_pinned[16], d.cap_tracks_sec);
-    if (n_g1 > 0) {
-        total_tracks += n_g1;
-        d.pool.sec_tracks = d.d_gen2; d.pool.n_sec_tracks = d.d_n_gen2; d.pool.cap_sec = d.cap_tracks_sec;
-        int blk = 128, grd = (n_g1 + blk - 1) / blk;
-        k_transport_tracks<<<grd, blk, 0, d.stream>>>(
-            d.d_gen1, n_g1, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ 0xabcdef1234567890ULL, -1.0f);
-        CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[17], d.d_n_gen2, 4, cudaMemcpyDeviceToHost, d.stream));
+            cur_buf, cur_n, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ GEN_SEEDS[g], -1.0f);
+        if (!has_next) break;
+        CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[20 + g], nxt_cnt, 4, cudaMemcpyDeviceToHost, d.stream));
         CUDA_CHECK(cudaStreamSynchronize(d.stream));
-        n_g2 = std::min((int)d.h_counters_pinned[17], d.cap_tracks_sec);
-        if (n_g2 > 0) {
-            total_tracks += n_g2;
-            d.pool.sec_tracks = d.d_gen3; d.pool.n_sec_tracks = d.d_n_gen3; d.pool.cap_sec = d.cap_tracks_sec;
-            int grd2 = (n_g2 + blk - 1) / blk;
-            k_transport_tracks<<<grd2, blk, 0, d.stream>>>(
-                d.d_gen2, n_g2, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ 0x13579bdf2468ace0ULL, -1.0f);
-            CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[19], d.d_n_gen3, 4, cudaMemcpyDeviceToHost, d.stream));
-            CUDA_CHECK(cudaStreamSynchronize(d.stream));
-            n_g3 = std::min((int)d.h_counters_pinned[19], d.cap_tracks_sec);
-            if (n_g3 > 0) {
-                total_tracks += n_g3;
-                d.pool.sec_tracks = nullptr; d.pool.n_sec_tracks = nullptr; d.pool.cap_sec = 0;
-                int grd3 = (n_g3 + blk - 1) / blk;
-                k_transport_tracks<<<grd3, blk, 0, d.stream>>>(
-                    d.d_gen3, n_g3, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ 0xfedcba9876543210ULL, -1.0f);
-            }
-        }
+        cur_n = std::min((int)d.h_counters_pinned[20 + g], d.cap_tracks_sec);
+        cur_buf = nxt_buf;
     }
     CUDA_CHECK(cudaEventRecord(d.ev1, d.stream));
 

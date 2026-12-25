@@ -143,7 +143,9 @@ __global__ void k_digitize_dc(
         }
 
         const DCWire& dw = geom->dc_wires[s][l][w];
-        if (dw.status != 0) continue;
+        // Exact gemc/5.14 dc_hitprocess.cc does NOT drop hits on /calibration/dc/tracking/wire_status != 0
+        // (COATJAVA dc/HitReader applies wire_status at reconstruction time, matching ecal_hitprocess.cc & ftof_hitprocess.cc!)
+        (void)dw.status;
         float X = best.doca / fmaxf(slc.dmax, 1e-4f);
         if (X > 1.0f) continue;
 

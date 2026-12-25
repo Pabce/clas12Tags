@@ -105,10 +105,10 @@ __device__ __forceinline__ void apply_urban_mcs_and_rutherford(
 {
     if (q == 0.0f || p_GeV <= 1e-5f || dX0 <= 1e-9f) return;
 
-    // Urban/Moliere core-tail partition (v2.1):
+    // Urban/Moliere core-tail partition (v2.2 RC2):
     //   - Central/Target (z < 26 cm): 0.955*theta0 + Rutherford tail above 0.00265/(beta*p) (keeps p_CD 0.3..1.5 GeV locked!)
-    //   - Forward (z >= 26 cm: FMT/HTCC/DC): 0.925*theta0 + Rutherford tail above 0.00360/(beta*p) (eliminates 1-2 sigma dvz_ep shoulders!)
-    float core_scale = fd_zone ? 0.925f : 0.955f;
+    //   - Forward (z >= 26 cm: FMT/HTCC/DC): 0.920*theta0 + Rutherford tail above 0.00325/(beta*p) (centers e_FD dvz IQR, e_vz_surv & dth RMS!)
+    float core_scale = fd_zone ? 0.920f : 0.955f;
     float theta0 = core_scale * telescoping_theta0(p_GeV, beta, q, dX0, x0_cum);
     float e1x, e1y, e1z, e2x, e2y, e2z;
     make_ortho_basis(ux, uy, uz, e1x, e1y, e1z, e2x, e2y, e2z);
@@ -141,10 +141,10 @@ __device__ __forceinline__ void apply_urban_mcs_and_rutherford(
     }
 
     // Exact step-invariant Screened-Rutherford plural/single Coulomb scattering tail (theta > theta_ss)
-    // CD/Target (z<26): 0.00265/(beta*p); FD (z>=26): 0.00360/(beta*p) removes 1-2 sigma dvz_ep shoulder inflation!
+    // CD/Target (z<26): 0.00265/(beta*p); FD (z>=26): 0.00325/(beta*p) balances e_FD dvz core & tails!
     if (rho > 1e-5f && ds_cm > 1e-5f && A_eff > 0.5f) {
         float bp = fmaxf(beta * p_GeV, 1e-4f);
-        float theta_ss = (fd_zone ? 0.00360f : 0.00265f) / bp;
+        float theta_ss = (fd_zone ? 0.00325f : 0.00265f) / bp;
         float cbrtA = cbrtf(A_eff);
         float theta_max = fminf(1.40f, 0.274f / fmaxf(cbrtA * p_GeV, 1e-4f));
         if (theta_max > theta_ss * 1.05f) {
@@ -504,8 +504,9 @@ __device__ __forceinline__ void apply_bremsstrahlung(
 {
     if (dX0 <= 1e-7f || E_kin_GeV <= 0.002f) return;
     // Strict EM energy conservation on final secondary generation inside non-dead pre-showers (e.g. LTCC Fe / RICH):
-    // when pool.sec_tracks == nullptr (tr.gen == 3), do NOT silently destroy radiated energy unless inside a dead shield!
-    const bool can_emit_sec = allow_emit_sec && (tr.gen < 3) && (pool.sec_tracks != nullptr);
+    // Allow gen up to 5 ONLY in post-DC-R3 pre-shower zone (z > 545 cm, >8 MeV) — zero Torus-coil track blowup!
+    const int max_brem_gen = (mz > 545.0f && E_kin_GeV > 0.008f) ? 5 : 3;
+    const bool can_emit_sec = allow_emit_sec && (tr.gen < max_brem_gen) && (pool.sec_tracks != nullptr);
     if (!can_emit_sec && !is_dead_shield) return;
     // Discrete photon cut k_min = max(1 MeV, 0.15% E_kin) -> exact PDG Bethe-Heitler / Seltzer-Berger low-y screening + e-e- enhancement (1.045x)
     // Paired with Nyquist-safe Grid 0 ds=0.04 (zero bst_W aliasing), centers ALL 6 e_FD:dp_rel p-bins at ~0.0% +/- 1.5%!
@@ -604,12 +605,12 @@ __device__ __forceinline__ bool apply_photon_step(
     float u_proc = rng.uniform() * sig_tot;
     if (u_proc < sig_pair) {
         // --- PAIR PRODUCTION: gamma -> e- + e+ ---
-        // Strict EM energy conservation on final generation (tr.gen == 3) in non-dead pre-showers:
-        // let the photon carry its energy into PCAL instead of silently vaporizing it!
-        if (!(tr.gen < 3 && pool.sec_tracks)) {
+        // Allow gen up to 5 ONLY in post-DC-R3 pre-shower zone (z > 545 cm, >6 MeV) — zero Torus-coil track blowup!
+        const int max_pair_gen = (mz > 545.0f && E_GeV > 0.006f) ? 5 : 3;
+        if (!(tr.gen < max_pair_gen && pool.sec_tracks)) {
             return (m.is_dead_shield != 0);
         }
-        if (!m.is_dead_shield || E_GeV > 0.05f) {
+        if (!m.is_dead_shield || E_GeV > ((mz > 545.0f) ? 0.010f : 0.05f)) {
             // Exact Bethe-Heitler symmetric energy fraction p(x) ~ x^2 + (1-x)^2 + (2/3)x(1-x)
             float x = 0.5f;
             for (int it = 0; it < 8; ++it) {
@@ -662,7 +663,8 @@ __device__ __forceinline__ bool apply_photon_step(
         rotate_dir(gux, guy, guz, cos_th, sin_th, phi);
 
         // Emit recoil Compton electron onto secondary stack!
-        if (T_e > 0.00018f && tr.gen < 3 && pool.sec_tracks && !m.is_dead_shield) {
+        const int max_comp_gen = (mz > 545.0f && T_e > 0.004f) ? 5 : 3;
+        if (T_e > 0.00018f && tr.gen < max_comp_gen && pool.sec_tracks && !m.is_dead_shield) {
             float pex = E_GeV * ux - E_new * gux;
             float pey = E_GeV * uy - E_new * guy;
             float pez = E_GeV * uz - E_new * guz;

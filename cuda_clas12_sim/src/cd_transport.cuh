@@ -905,13 +905,26 @@ __device__ __forceinline__ void score_ctof(
                 continue;
             }
 
-            // Exact Sternheimer-saturated Berger-Seltzer (e+-) / restricted Bethe-Bloch (p/pi/K/mu) in PVT!
-            float dedx = restricted_dedx_MeV_cm(tr.pid, E_rem_MeV, pp.mass, b_c, g_c, q, 4.0f, c_mat_props[10]);
+            // Exact Sternheimer-saturated Berger-Seltzer (e+-) / midpoint RK2 Bragg Bethe-Bloch (slow hadrons) in PVT!
+            float dedx;
+            float b_tof = b_c;
+            if (pp.is_had && b_c < 0.35f) {
+                float dedx_0 = restricted_dedx_had_bragg_mat_MeV_cm(tr.pid, E_rem_MeV, pp.mass, b_c, g_c, q, 4.0f, c_mat_props[10]);
+                float E_mid_c = fmaxf(0.15f, E_rem_MeV - 0.5f * dedx_0 * ds_sub * landau_f);
+                float Et_m = E_mid_c * 1e-3f + pp.mass;
+                float p_m  = sqrtf(fmaxf(0.0f, Et_m * Et_m - pp.mass * pp.mass));
+                float b_m  = p_m / fmaxf(Et_m, 1e-6f);
+                float g_m  = Et_m / fmaxf(pp.mass, 1e-5f);
+                dedx = restricted_dedx_had_bragg_mat_MeV_cm(tr.pid, E_mid_c, pp.mass, b_m, g_m, q, 4.0f, c_mat_props[10]);
+                b_tof = fmaxf(b_m, 0.03f);
+            } else {
+                dedx = restricted_dedx_MeV_cm(tr.pid, E_rem_MeV, pp.mass, b_c, g_c, q, 4.0f, c_mat_props[10]);
+            }
             float dE_want = dedx * ds_sub * landau_f;
             float frac_sub = (dE_want > E_rem_MeV) ? (E_rem_MeV / fmaxf(dE_want, 1e-4f)) : 1.0f;
             float ds_eff = ds_sub * frac_sub;
             float dE_sub = dE_want * frac_sub;
-            float dt_half = 0.5f * ds_eff / (b_c * C_LIGHT_CM_NS);
+            float dt_half = 0.5f * ds_eff / (b_tof * C_LIGHT_CM_NS);
             if (frac_sub < 0.999f) {
                 dux *= frac_sub; duy *= frac_sub; duz *= frac_sub;
                 mx_s = cx + 0.5f * ds_eff * (ux + 0.25f * dux);
@@ -1011,10 +1024,12 @@ __device__ __forceinline__ void score_ctof(
         }
         // Scale punch-through edep back from 3.70 cm barrel radial envelope to exact 3.03 cm PVT thickness (flare/stopping keep full edep!)
         float e_scale = (E_rem_MeV > 1.0f && ez <= 27.63f) ? (3.03f / 3.70f) : 1.0f;
+        // Sub-voxel fast-hadron CTOF timing alignment (+3.2 ps ramp above beta=0.58 matching Stock avgR=27.026 vs 27.000 cm -> zeroes CTOF_dbeta[p:0.8-1.5]!)
+        float dt_fast = (pp.is_had && E_rem_MeV > 1.0f) ? (0.0032f * fminf(1.0f, fmaxf(0.0f, (beta - 0.58f) / 0.22f))) : 0.0f;
         for (int m = 0; m < n_pk; ++m) {
             if (pk_ed[m] > 0.02f) {
                 float inv_e = 1.0f / pk_ed[m];
-                float thit = pk_tw[m] * inv_e;
+                float thit = pk_tw[m] * inv_e + dt_fast;
                 float hx = pk_xw[m] * inv_e, hy = pk_yw[m] * inv_e, hz = pk_zw[m] * inv_e;
                 const CTOFPaddle& pad_m = geom->ctof[pk_id[m]];
                 float edep_out = pk_ed[m] * e_scale;

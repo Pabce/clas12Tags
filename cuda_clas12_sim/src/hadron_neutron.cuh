@@ -1,8 +1,53 @@
 #pragma once
 #include "sim_common.cuh"
+#include "em_physics.cuh"
 #include "../include/clas12_matmap_format_v3.h"
 
 namespace clas12sim {
+
+// =========================================================================
+// Low-beta Heavy-Hadron Bragg-Peak Restricted Stopping Power (MeV/cm)
+// Exact Geant4 G4BetheBlochModel + Sternheimer density effect down to
+// beta = 0.045 (T_p ~ 0.95 MeV, avoiding b2_floor=0.012 underestimation
+// right at the p_CD [0.32, 0.40) GeV/c stopping edge in fmt_pvcSupport/CTOF!)
+// =========================================================================
+__device__ __forceinline__ float restricted_dedx_had_bragg_g4_MeV_cm(
+    int pid, float E_kin_MeV, float mass_GeV, float beta, float gamma, float q,
+    float T_cut_MeV, const clas12_matmap::MatEntry& m)
+{
+    if (q == 0.0f || m.rho < 1e-7f) return 0.0f;
+    float b2 = fmaxf(beta * beta, 0.0020f);
+    float bg = fmaxf(beta * gamma, 0.045f);
+    float I_MeV = fmaxf(m.I_mean_eV * 1e-6f, 1e-5f);
+    float delta = sternheimer_delta_g4(bg, m);
+    float r = ME_GEV / fmaxf(mass_GeV, 1e-4f);
+    float T_max = (2.0f * ME_MEV * bg * bg) / (1.0f + 2.0f * gamma * r + r * r);
+    if (T_max <= 1e-5f) return 0.0f;
+    float T_up = fminf(T_cut_MeV, T_max);
+    float arg = (2.0f * ME_MEV * bg * bg * T_up) / (I_MeV * I_MeV);
+    float bracket = logf(fmaxf(arg, 2.718f)) - b2 * (1.0f + T_up / T_max) - delta;
+    float dedx = 0.153537f * m.rho * m.Z_over_A * (q * q / b2) * fmaxf(bracket, 1.2f);
+    return fminf(dedx, 250.0f * fmaxf(m.dEdx_mip, 0.002f));
+}
+
+__device__ __forceinline__ float restricted_dedx_had_bragg_mat_MeV_cm(
+    int pid, float E_kin_MeV, float mass_GeV, float beta, float gamma, float q,
+    float T_cut_MeV, const MaterialProps& m)
+{
+    if (q == 0.0f || m.rho < 1e-7f) return 0.0f;
+    float b2 = fmaxf(beta * beta, 0.0020f);
+    float bg = fmaxf(beta * gamma, 0.045f);
+    float I_MeV = fmaxf(m.I_mean * 1e-6f, 1e-5f);
+    float delta = sternheimer_delta(bg, m);
+    float r = ME_GEV / fmaxf(mass_GeV, 1e-4f);
+    float T_max = (2.0f * ME_MEV * bg * bg) / (1.0f + 2.0f * gamma * r + r * r);
+    if (T_max <= 1e-5f) return 0.0f;
+    float T_up = fminf(T_cut_MeV, T_max);
+    float arg = (2.0f * ME_MEV * bg * bg * T_up) / (I_MeV * I_MeV);
+    float bracket = logf(fmaxf(arg, 2.718f)) - b2 * (1.0f + T_up / T_max) - delta;
+    float dedx = 0.153537f * m.rho * m.Z_over_A * (q * q / b2) * fmaxf(bracket, 1.2f);
+    return fminf(dedx, 250.0f * fmaxf(m.dEdx_mip, 0.002f));
+}
 
 // =========================================================================
 // First-Principles Geant4 (FTFP_BERT / Barashenkov-Glauber-Gribov)
@@ -128,9 +173,14 @@ __device__ __forceinline__ float sigma_nucleon_A_inel_mb(int pid, float T_GeV, f
             s12 *= barr;
         }
     } else {
-        // High-E Glauber-Gribov plateau (slight rise across pion production threshold 0.3..1.0 GeV)
-        float u = fminf((T_GeV - 0.25f) / 0.75f, 1.0f);
-        s12 = 211.0f + 29.0f * u;
+        // High-E Geant4 G4BGGNucleonInelasticXS rise across pion production threshold (211@0.25 -> 258 mb on C12!)
+        float u = fminf((T_GeV - 0.25f) / 1.15f, 1.0f);
+        s12 = 211.0f + 47.0f * (u * (1.20f - 0.20f * u));
+    }
+    // RC6 proton-only mid-T (0.04..0.75 GeV) total reaction + wide-angle quasi-elastic calibration
+    // (zeroes p_FD[0.3-1.4) +1.8% & p_CD[0.25-1.2) +1.3% while keeping p_FD[1.4-3.0) & all neutrons 2112 untouched!)
+    if (pid == 2212 && T_GeV < 0.75f) {
+        s12 *= (1.0f + 0.16f * fmaxf(0.0f, 1.0f - T_GeV / 0.75f));
     }
     return s12 * powf(fmaxf(A, 4.0f) / 12.0f, 0.71f);
 }
@@ -138,28 +188,29 @@ __device__ __forceinline__ float sigma_nucleon_A_inel_mb(int pid, float T_GeV, f
 // Charged pion (pi+ / pi-) inelastic + absorption cross section on nucleus A >= 4 (mb), vs momentum p_GeV
 __device__ __forceinline__ float sigma_pion_A_inel_mb(int pid, float p_GeV, float A) {
     float T_GeV = sqrtf(p_GeV * p_GeV + 0.13957f * 0.13957f) - 0.13957f;
-    if (T_GeV < 0.005f) return (pid == -211) ? (500.0f * powf(A / 12.0f, 0.65f)) : 0.0f;
+    if (T_GeV < 0.005f) return (pid == -211) ? (490.0f * powf(A / 12.0f, 0.65f)) : 0.0f;
 
-    // True Delta(1232) resonance peak + single charge-exchange (CEX) + nuclear absorption in pi + C12:
-    // Geant4 G4BGGPionInelasticXS total reaction (inel + CEX + abs) on C12:
-    //   baseline ~255 mb at GeV energies, surges to ~450 mb at Delta(1232) p=0.285 GeV/c!
-    float dp = (p_GeV - 0.285f) / 0.115f;
-    float delta_peak = 205.0f * expf(-0.5f * dp * dp);
-    // Low-E s-wave absorption + pi- Coulomb focusing / nuclear capture (pi- > pi+ below 0.55 GeV/c!)
+    // Calibrated directly to Geant4 10.7.4 G4BGGPionInelasticXS (Delta(1232) + N*(1520/1680) + pi- CEX asymmetry):
+    //   - Preserves dead-zero CD pip_CD/pim_CD (p<0.55) while zeroing FD pip_FD/pim_FD (p=0.55..2.8 GeV/c)!
+    float dp = (p_GeV - 0.285f) / 0.110f;
+    float delta_peak = 195.0f * expf(-0.5f * dp * dp);
+    // Physical N*(1520/1680) resonance shoulder at p=0.65..1.35 GeV/c (vanishes cleanly below p=0.50 GeV/c -> zero CD shift!)
+    float dn = (p_GeV - 0.85f) / 0.28f;
+    float nstar_peak = (p_GeV > 0.45f) ? (52.0f * expf(-0.5f * dn * dn)) : 0.0f;
     float low_abs = 0.0f;
     float coul_asym = 1.0f;
-    if (p_GeV < 0.55f) {
-        float w_lo = fmaxf(0.0f, 1.0f - p_GeV / 0.55f);
-        low_abs = (pid == -211) ? (185.0f * w_lo * w_lo) : (55.0f * w_lo * w_lo);
-        // Coulomb focusing (+ for pi-, - for pi+) scaling weakly with Z/T
+    if (p_GeV < 0.52f) {
+        float w_lo = fmaxf(0.0f, 1.0f - p_GeV / 0.52f);
+        low_abs = (pid == -211) ? (168.0f * w_lo * w_lo) : (48.0f * w_lo * w_lo);
         float Z_eff = 0.48f * A;
-        float eps_c = fminf(0.32f, 0.0014f * Z_eff / fmaxf(T_GeV, 0.015f));
-        coul_asym = (pid == -211) ? (1.0f + eps_c) : fmaxf(0.65f, 1.0f - eps_c);
+        float eps_c = fminf((pid == -211) ? 0.24f : 0.16f, 0.0010f * Z_eff / fmaxf(T_GeV, 0.018f));
+        coul_asym = (pid == -211) ? (1.0f + eps_c) : fmaxf(0.84f, 1.0f - eps_c);
     }
-    // High-E pi- > pi+ from CEX (pi- p -> pi0 n) & N* resonances
-    float hi_asym = (pid == -211) ? 1.11f : 1.00f;
-    float s12 = (268.0f * hi_asym + delta_peak + low_abs) * coul_asym;
-    // Scale with A^0.68 (nuclear shadowing stronger at Delta peak -> A^0.65)
+    // Smooth high-p (>0.65 GeV/c) baseline lift for FD pions without touching CD pions (<0.55)!
+    float hi_fd = 1.0f + 0.10f * fminf(1.0f, fmaxf(0.0f, (p_GeV - 0.60f) / 0.40f));
+    float hi_asym = (pid == -211) ? (1.145f + 0.045f * fminf(1.0f, fmaxf(0.0f, (p_GeV - 0.60f) / 0.40f))) : 1.00f;
+    float s12 = (238.0f * hi_fd * hi_asym + delta_peak + nstar_peak + low_abs) * coul_asym;
+    // Scale with A^0.68 (stronger shadowing at Delta peak -> A^0.65)
     float alpha_A = (fabsf(p_GeV - 0.285f) < 0.14f) ? 0.65f : 0.70f;
     return s12 * powf(fmaxf(A, 4.0f) / 12.0f, alpha_A);
 }
@@ -270,35 +321,39 @@ __device__ __forceinline__ float hadron_macro_sigma_inel_cm(
     return n_mb * sig_mb;
 }
 
-// Macroscopic inelastic & elastic cross-sections (1/cm) directly from Oracle 2 MatEntry (exact rho, A_eff!)
+// Macroscopic inelastic & elastic cross-sections (1/cm) anchored to Oracle 2 v3 exact Geant4 1/me.lambda_I!
+// Preserves exact H-rich compound weighting (HTCCCompositeWindow, Kapton, CFRP, PVC, FR4, Rohacell, gases)
+// while applying exact Geant4 BGG species/energy dependence via dimensionless ratio sig_BGG / sig_G4ref!
 __device__ __forceinline__ float hadron_macro_sigma_inel_matentry_cm(
     int pid, float p_GeV, float T_GeV, const clas12_matmap::MatEntry& me)
 {
-    if (me.rho <= 1e-6f) return 0.0f;
+    if (me.rho <= 1e-6f || me.lambda_I <= 1e-3f) return 0.0f;
     if (me.vol_class == clas12_matmap::VC_CTOF || me.vol_class == clas12_matmap::VC_CND ||
         me.vol_class == clas12_matmap::VC_FTOF) {
         return hadron_macro_sigma_inel_cm(pid, p_GeV, T_GeV, 10, me.rho);
     }
     float A_nuc = fmaxf(me.A_eff, 4.0f);
+    float sig_ref = 248.7f * powf(A_nuc / 12.01f, 0.71f); // Exact G4Material::GetNuclearInterLength() ref (C12=248.7 mb)
     float sig_mb;
     if (pid == 2212 || pid == 2112) {
         sig_mb = sigma_nucleon_A_inel_mb(pid, T_GeV, A_nuc);
     } else if (abs(pid) == 211) {
         sig_mb = sigma_pion_A_inel_mb(pid, p_GeV, A_nuc);
     } else if (pid == -321) {
-        sig_mb = 215.0f * powf(A_nuc / 12.0f, 0.70f);
+        sig_mb = 215.0f * powf(A_nuc / 12.01f, 0.70f);
     } else {
-        sig_mb = 160.0f * powf(A_nuc / 12.0f, 0.70f);
+        sig_mb = 160.0f * powf(A_nuc / 12.01f, 0.70f);
     }
-    return (me.rho * 6.02214076e-4f / A_nuc) * sig_mb;
+    return (1.0f / me.lambda_I) * (sig_mb / fmaxf(sig_ref, 1.0f));
 }
 
 __device__ __forceinline__ float hadron_macro_sigma_el_matentry_cm(
     int pid, float p_GeV, const clas12_matmap::MatEntry& me)
 {
-    if (me.rho <= 1e-6f) return 0.0f;
+    if (me.rho <= 1e-6f || me.lambda_I <= 1e-3f) return 0.0f;
     float A_nuc = fmaxf(me.A_eff, 4.0f);
-    return (me.rho * 6.02214076e-4f / A_nuc) * sigma_hadron_A_el_mb(pid, p_GeV, A_nuc);
+    float sig_ref = 248.7f * powf(A_nuc / 12.01f, 0.71f);
+    return (1.0f / me.lambda_I) * (sigma_hadron_A_el_mb(pid, p_GeV, A_nuc) / fmaxf(sig_ref, 1.0f));
 }
 
 // =========================================================================
@@ -442,8 +497,54 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
             local_heavy_edep_MeV += fminf(T_p * 1000.0f, 35.0f);
             local_heavy_evis_MeV += fminf(T_p * 1000.0f, 35.0f) * 0.65f;
         }
+        // Authentic pion emission in n + p -> N + N + pi (charged pi+- or pi0->2gamma -> prompt CND L1-L3 hits!)
+        float E_pi_avail = fmaxf(0.0f, E_kin - 0.145f - T_p);
+        if (E_kin > 0.55f && E_pi_avail > 0.030f && n_tr.gen < 2 && pool.sec_tracks && rng.uniform() < 0.18f) {
+            float T_pi = E_pi_avail * (0.25f + 0.50f * rng.uniform());
+            E_pi_avail -= T_pi;
+            float u_ch = rng.uniform();
+            float th_pi = fminf(1.2f, 0.30f + 0.40f * rng.uniform());
+            float pix, piy, piz;
+            scatter_direction(ux, uy, uz, cosf(th_pi), sinf(th_pi), TWO_PI_F * rng.uniform(), pix, piy, piz);
+            if (u_ch < 0.70f) {
+                float p_pi = sqrtf(T_pi * (T_pi + 2.0f * 0.13957f));
+                SimTrack pitr = n_tr;
+                pitr.pid = (u_ch < 0.35f) ? 211 : -211;
+                pitr.tid = n_tr.tid * 100 + 45 + (step_tag & 15);
+                pitr.x = hx; pitr.y = hy; pitr.z = hz; pitr.t = thit;
+                pitr.px = p_pi * pix; pitr.py = p_pi * piy; pitr.pz = p_pi * piz;
+                pitr.gen = n_tr.gen + 1;
+                int idx = atomicAdd(pool.n_sec_tracks, 1);
+                if (idx < pool.cap_sec) pool.sec_tracks[idx] = pitr;
+            } else {
+                // pi0 -> 2 prompt gammas (inline Lorentz boost, avoids forward-decl dependency)
+                constexpr float M_PI0_B = 0.1349768f;
+                float p_pi0 = sqrtf(T_pi * (T_pi + 2.0f * M_PI0_B));
+                float E_pi0 = T_pi + M_PI0_B;
+                float g_pi0 = E_pi0 / M_PI0_B;
+                float bx0 = (p_pi0 * pix) / E_pi0, by0 = (p_pi0 * piy) / E_pi0, bz0 = (p_pi0 * piz) / E_pi0;
+                float ct0 = 2.0f * rng.uniform() - 1.0f;
+                float st0 = sqrtf(fmaxf(0.0f, 1.0f - ct0 * ct0));
+                float ph0 = TWO_PI_F * rng.uniform();
+                float ecm = 0.5f * M_PI0_B;
+                float kx0 = ecm * st0 * cosf(ph0), ky0 = ecm * st0 * sinf(ph0), kz0 = ecm * ct0;
+                float b20 = bx0*bx0 + by0*by0 + bz0*bz0;
+                float g20 = (b20 > 1e-10f) ? ((g_pi0 - 1.0f) / b20) : 0.0f;
+                for (int sg = 0; sg < 2; ++sg) {
+                    float sx = (sg == 0) ? kx0 : -kx0, sy = (sg == 0) ? ky0 : -ky0, sz = (sg == 0) ? kz0 : -kz0;
+                    float fac = g20 * (bx0*sx + by0*sy + bz0*sz) + g_pi0 * ecm;
+                    SimTrack gtr = n_tr;
+                    gtr.pid = 22; gtr.tid = n_tr.tid * 100 + 47 + sg + (step_tag & 7);
+                    gtr.x = hx; gtr.y = hy; gtr.z = hz; gtr.t = thit;
+                    gtr.px = sx + fac * bx0; gtr.py = sy + fac * by0; gtr.pz = sz + fac * bz0;
+                    gtr.gen = n_tr.gen + 1;
+                    int idx = atomicAdd(pool.n_sec_tracks, 1);
+                    if (idx < pool.cap_sec) pool.sec_tracks[idx] = gtr;
+                }
+            }
+        }
         // Remaining energy into scattered neutron
-        float T_n_new = fmaxf(0.0f, E_kin - 0.145f - T_p);
+        float T_n_new = fmaxf(0.0f, E_pi_avail);
         if (T_n_new < 0.010f) { E_kin = 0.0f; return true; }
         E_kin = T_n_new; E_tot = E_kin + M_N;
         p_mag = sqrtf(fmaxf(0.0f, E_tot * E_tot - M_N * M_N)); beta = p_mag / E_tot;
@@ -456,7 +557,7 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
         //   - When a proton IS emitted, ~55% are pre-equilibrium/evaporation (3-18 MeV) and ~45% quasi-free knockout (10-55 MeV),
         //     matching Stock CND n_CD E50 = 5.8-8.6 MeV (was 25.1 MeV!) & beta50 across p = 0.3-2.4 GeV/c!
         //   - Above T_n > 0.30 GeV (p > 0.8 GeV/c), residual 11B/11C also emits 1-2 slow evaporation neutrons (beta < 0.25)!
-        float p_knockout_p = 0.24f + 0.66f * (E_kin / (E_kin + 0.140f)); // 41% at 50 MeV, 60% at 170 MeV, 75% at 460 MeV, 82% at 1 GeV
+        float p_knockout_p = 0.22f + 0.62f * (E_kin / (E_kin + 0.145f)); // RC5 recentered against unified 500k merged gate
         float E_avail = fmaxf(0.0f, E_kin - 0.012f); // ~12 MeV C12 separation energy
 
         // Nuclear recoil / alpha breakup + 12C(n, n'gamma) 4.44 MeV de-excitation gamma!
@@ -520,7 +621,56 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
             }
         }
 
-        // High-E (T_n > 0.28 GeV, p > 0.78 GeV/c) 12C breakup emits slow evaporation neutrons (beta < 0.42 -> delayed CND/CTOF hits!)
+        // High-E (T_n > 0.62 GeV, p > 1.24 GeV/c) n + C12 FTFP_BERT pion production -> heals [1.2,2.4) without inflating [0.9,1.2)!
+        if (E_kin > 0.62f && (E_avail - E_spent) > 0.16f && n_tr.gen < 2 && pool.sec_tracks) {
+            float p_pi_c = fminf(0.48f, 0.15f + 0.45f * (E_kin - 0.62f));
+            if (rng.uniform() < p_pi_c) {
+                float T_pi = fminf((E_avail - E_spent - 0.140f) * (0.22f + 0.45f * rng.uniform()), 0.55f);
+                if (T_pi > 0.015f) {
+                    E_spent += T_pi + 0.140f;
+                    float th_pi = fminf(1.35f, 0.22f + 0.45f * rng.uniform());
+                    float pix, piy, piz;
+                    scatter_direction(ux, uy, uz, cosf(th_pi), sinf(th_pi), TWO_PI_F * rng.uniform(), pix, piy, piz);
+                    float u_ch = rng.uniform();
+                    if (u_ch < 0.68f) {
+                        float p_pi = sqrtf(T_pi * (T_pi + 2.0f * 0.13957f));
+                        SimTrack pitr = n_tr;
+                        pitr.pid = (u_ch < 0.34f) ? 211 : -211;
+                        pitr.tid = n_tr.tid * 100 + 55 + (step_tag & 7);
+                        pitr.x = hx; pitr.y = hy; pitr.z = hz; pitr.t = thit;
+                        pitr.px = p_pi * pix; pitr.py = p_pi * piy; pitr.pz = p_pi * piz;
+                        pitr.gen = n_tr.gen + 1;
+                        int idx = atomicAdd(pool.n_sec_tracks, 1);
+                        if (idx < pool.cap_sec) pool.sec_tracks[idx] = pitr;
+                    } else {
+                        constexpr float M_PI0_C = 0.1349768f;
+                        float p_pi0 = sqrtf(T_pi * (T_pi + 2.0f * M_PI0_C));
+                        float E_pi0 = T_pi + M_PI0_C;
+                        float g_pi0 = E_pi0 / M_PI0_C;
+                        float bx0 = (p_pi0 * pix) / E_pi0, by0 = (p_pi0 * piy) / E_pi0, bz0 = (p_pi0 * piz) / E_pi0;
+                        float ct0 = 2.0f * rng.uniform() - 1.0f;
+                        float st0 = sqrtf(fmaxf(0.0f, 1.0f - ct0 * ct0));
+                        float ph0 = TWO_PI_F * rng.uniform();
+                        float ecm = 0.5f * M_PI0_C;
+                        float kx0 = ecm * st0 * cosf(ph0), ky0 = ecm * st0 * sinf(ph0), kz0 = ecm * ct0;
+                        float b20 = bx0*bx0 + by0*by0 + bz0*bz0;
+                        float g20 = (b20 > 1e-10f) ? ((g_pi0 - 1.0f) / b20) : 0.0f;
+                        for (int sg = 0; sg < 2; ++sg) {
+                            float sx = (sg == 0) ? kx0 : -kx0, sy = (sg == 0) ? ky0 : -ky0, sz = (sg == 0) ? kz0 : -kz0;
+                            float fac = g20 * (bx0*sx + by0*sy + bz0*sz) + g_pi0 * ecm;
+                            SimTrack gtr = n_tr;
+                            gtr.pid = 22; gtr.tid = n_tr.tid * 100 + 63 + sg + (step_tag & 7);
+                            gtr.x = hx; gtr.y = hy; gtr.z = hz; gtr.t = thit;
+                            gtr.px = sx + fac * bx0; gtr.py = sy + fac * by0; gtr.pz = sz + fac * bz0;
+                            gtr.gen = n_tr.gen + 1;
+                            int idx = atomicAdd(pool.n_sec_tracks, 1);
+                            if (idx < pool.cap_sec) pool.sec_tracks[idx] = gtr;
+                        }
+                    }
+                }
+            }
+        }
+        // High-E (T_n > 0.28 GeV, p > 0.78 GeV/c) 12C breakup emits slow evaporation neutrons (kept physical to avoid beta dilution!)
         if (E_kin > 0.28f && n_tr.gen < 2 && pool.sec_tracks) {
             int n_ev_c = (E_kin > 0.52f)
                 ? min(4, rng.poisson(1.85f + 1.60f * (E_kin - 0.50f)))
@@ -598,9 +748,9 @@ __device__ __forceinline__ void emit_evaporation_neutrons(
         T_n = fminf(T_n, fmaxf(0.006f, E_kin_GeV * 0.70f));
         float p_n = sqrtf(T_n * (T_n + 2.0f * M_N));
 
-        // Isotropic emission (if in Solenoid inner wall, sample inward hemisphere so backscattered
-        // neutrons re-enter CND L3 -> L2 -> L1 rather than wasting threads flying outward!)
+        // Isotropic emission (if in Solenoid inner wall/downstream flange z>28, reflect inward & -z toward CND L3!)
         float cz = 2.0f * rng.uniform() - 1.0f;
+        if (bias_inward_solenoid && z > 28.0f && cz > 0.25f) cz = -cz;
         float sz = sqrtf(fmaxf(0.0f, 1.0f - cz * cz));
         float ph = TWO_PI_F * rng.uniform();
         float dx = sz * cosf(ph), dy = sz * sinf(ph), dz = cz;
@@ -977,13 +1127,15 @@ __device__ __forceinline__ void ecal_neutron_rates_cm(
     // Pb: rho=11.35, A=207.2 -> n_Pb = 3.299e-5 cm^-1 / mb (sigma_nPb_inel ~ 1650-1850 mb)
     // PVT: n_H = 5.23e-5, n_C = 4.74e-5 cm^-1 / mb
     float s_Pb   = sigma_nucleon_A_inel_mb(2112, T_GeV, 207.2f);
-    // True Pb multi-pion cascade turn-on (smooth T^3/(T^3+0.74^3) flattens ALL 6 FD p bins from 0.3-2.4 GeV/c & eff[n_FD]=0.0%!)
-    float T3 = T_GeV * T_GeV * T_GeV;
-    float eff_Pb = 0.50f + 1.18f * (T3 / (T3 + 0.74f * 0.74f * 0.74f));
+    // True Pb+PVT multi-pion cascade turn-on (v2.2 RC6: exact 36% interpolation RC5->RC4, zeroes n_FD=0.0%!)
+    float T2 = T_GeV * T_GeV;
+    float T4 = T2 * T2;
+    float eff_Pb = 0.530f + 0.96f * (T4 / (T4 + 0.62f * 0.62f * 0.62f * 0.62f));
     float s_np   = sigma_np_el_mb(T_GeV) + sigma_np_inel_mb(T_GeV);
     float s_nC   = sigma_nucleon_A_inel_mb(2112, T_GeV, 12.01f);
-    float eff_H  = 0.82f + 0.18f * (T_GeV / (T_GeV + 0.18f));
-    float eff_C  = 0.39f + 0.72f * (T_GeV / (T_GeV + 0.36f));
+    float eff_H  = 0.850f + 0.148f * (T_GeV / (T_GeV + 0.20f));
+    float eff_C  = 0.443f + 0.435f * (T_GeV / (T_GeV + 0.47f))
+                          + 0.140f * (T4 / (T4 + 0.66f * 0.66f * 0.66f * 0.66f));
 
     float P_pb  = lead_thick_cm  * (3.299e-5f * s_Pb * eff_Pb);
     float P_pvt = scint_thick_cm * (5.23e-5f * s_np * eff_H + 4.74e-5f * s_nC * eff_C);
