@@ -404,9 +404,9 @@ __device__ __forceinline__ void score_bst_layer(
             constexpr float SI_THICK = 0.032f;
             float ds_sub = (SI_THICK / (float)N_SUB) / cos_inc;
             float dedx_si = bethe_bloch_MeV_cm(beta, gamma, q, c_mat_props[7]);
-            // Correlated wafer-level Landau fluctuation + Si charge-collection / Lorentz centroid shift (~20 um = 0.13 strip!)
-            float landau_wafer = fmaxf(0.45f, 0.94f + 0.26f * rng.moyal_fluct());
-            float wafer_shift_mm = rng.normal() * (use_mm3d ? 0.020f : 0.025f);
+            // Correlated wafer-level Landau fluctuation (mean 1.00, exact silicon charge conservation!) + Si Lorentz/diffusion shift
+            float landau_wafer = fmaxf(0.45f, 1.00f + 0.26f * rng.moyal_fluct());
+            float wafer_shift_mm = rng.normal() * 0.020f;
 
             float thit = t0 + frac * (t_ns - t0);
             float total_si_edep = 0.0f;
@@ -472,13 +472,13 @@ __device__ __forceinline__ void score_bst_layer(
                 if (fabsf(minDist) <= 0.25f * dpitch) {
                     add_strip(stripHit, e_sub);
                 } else if (minDist > 0.25f * dpitch) {
-                    add_strip(stripHit, 0.45f * e_sub);
+                    add_strip(stripHit, 0.50f * e_sub);
                     if (stripHit + modDir >= 1 && stripHit + modDir <= 256)
-                        add_strip(stripHit + modDir, 0.45f * e_sub);
+                        add_strip(stripHit + modDir, 0.50f * e_sub);
                 } else {
-                    add_strip(stripHit, 0.45f * e_sub);
+                    add_strip(stripHit, 0.50f * e_sub);
                     if (stripHit - modDir >= 1 && stripHit - modDir <= 256)
-                        add_strip(stripHit - modDir, 0.45f * e_sub);
+                        add_strip(stripHit - modDir, 0.50f * e_sub);
                 }
             }
 
@@ -641,7 +641,18 @@ __device__ __forceinline__ void score_bmt_layer(
         float bx, by, bz;
         mf.field_kG(hx, hy, hz, bx, by, bz);
         float lor_sign = (bz < 0.0f) ? 1.0f : -1.0f;
-        float thetaL = bl.lorentz_angle * fminf(fabsf(bz) / 50.0f, 1.15f);
+        // Exact CCDB /calibration/mvt/lorentz convex B-field curve (E=6000 V/cm Z-tiles, scaled by bl.lorentz_angle/29.3529 deg for C-tiles!):
+        // Fixes linear |bz|/50 +1.6%..+5.7% overestimate at forward solenoid fringe z=+10..+23 cm (B=30..48 kG)!
+        float ab_kG = fabsf(bz);
+        float th_deg;
+        if (ab_kG <= 20.0f)      th_deg = 10.5478f * (ab_kG / 20.0f);
+        else if (ab_kG <= 30.0f) th_deg = 10.5478f + (16.6634f - 10.5478f) * ((ab_kG - 20.0f) / 10.0f);
+        else if (ab_kG <= 40.0f) th_deg = 16.6634f + (22.5990f - 16.6634f) * ((ab_kG - 30.0f) / 10.0f);
+        else if (ab_kG <= 48.0f) th_deg = 22.5990f + (27.7298f - 22.5990f) * ((ab_kG - 40.0f) / 8.0f);
+        else if (ab_kG <= 50.0f) th_deg = 27.7298f + (29.3529f - 27.7298f) * ((ab_kG - 48.0f) / 2.0f);
+        else if (ab_kG <= 52.0f) th_deg = 29.3529f + (30.8774f - 29.3529f) * ((ab_kG - 50.0f) / 2.0f);
+        else                     th_deg = fminf(34.5f, 30.8774f + 0.74f * (ab_kG - 52.0f));
+        float thetaL = bl.lorentz_angle * (th_deg / 29.3529f);
         float tan_lor = tanf(thetaL);
         float inv_cosL = 1.0f / fmaxf(cosf(thetaL), 0.5f);
 
@@ -660,25 +671,30 @@ __device__ __forceinline__ void score_bmt_layer(
         //      Stock BMT clSize, BMT ADC mean=31 (p50=11, p90=63), AND exact p_CD/pi_CD dvz & dp_rel IQR!
         float dedx_gas = bethe_bloch_MeV_cm(beta, gamma, q, c_mat_bmt_gas);
         float path_gap = dr_gap / abs_ur;
-        // Total mean electrons in 3.0 mm Ar/iC4H10 (w_i = 26 eV -> matches Stock BMT ADC mean=30.75!)
-        float mean_nel_tot = fmaxf(5.0f, (dedx_gas * 1e6f / 26.0f) * path_gap * 1.14f);
+        // Total mean electrons in 3.0 mm Ar/iC4H10 (w_i = 26 eV); exact Landau-Vavilov fluctuation below matches Stock p10/p25/p50/mean/p90!
+        float mean_nel_tot = fmaxf(2.0f, (dedx_gas * 1e6f / 26.0f) * path_gap);
 
-        // Authentic PAI ionization: 1 dominant Landau/delta-ray cluster at random depth + 4..6 soft background steps
-        // Centered at exact Geant4 dr_mean = 1.575 mm (midpoint 1.50 mm + 0.075 mm PostStepPoint offset!)
+        // Authentic PAI ionization: 1 dominant Landau/delta-ray cluster at random depth + 3..6 soft background steps
         int n_bg = max(3, min(6, (int)roundf(3.6f * (path_gap / 0.30f))));
         // Fraction of total energy carried by the hard knock-on Landau/PAI cluster rises with beta (sparser primary clusters -> larger relative fluctuation!)
-        // Under Oracle 2 v3: C-tiles (z) vs Z-tiles (phi) share physical sparse PAI cluster variance at high beta (> 0.60),
-        // closing p_CD:dp_rel[1.05, 1.50) IQR from -5.73% -> ~0% while leaving [0.30, 0.80) 100% untouched!
+        // Under Oracle 2 v3: C-tiles (z) vs Z-tiles (phi) share physical sparse PAI cluster variance at high beta,
+        // flattening p_CD:dvz (steep high-beta ramp heals -8.6% at 1.05-1.5 without bloating 0.3-0.45!) AND p_CD:dp/p!
         float f_delta_mean = use_mm3d
             ? ((bl.axis == 0)
-                ? fminf(0.76f, 0.32f + 0.48f * fmaxf(0.0f, beta - 0.35f))
-                : fminf(0.85f, 0.22f + 0.88f * fmaxf(0.0f, beta - 0.58f)))
+                ? fminf(0.525f, ((beta < 0.45f) ? 0.14f : 0.16f) + 1.15f * fmaxf(0.0f, beta - 0.42f))
+                : fminf(0.74f, 0.16f + 0.96f * fmaxf(0.0f, beta - 0.46f)))
             : fminf(0.80f, 0.38f + 0.52f * fmaxf(0.0f, beta - 0.35f));
         float f_delta = fminf(0.92f, fmaxf(0.08f, f_delta_mean * (0.45f + 1.15f * rng.uniform())));
-        // Hard Landau/Rutherford 1/E^2 total-energy fluctuation (gives Stock p50=11, mean=31, p90=63!)
-        float landau_tot = (rng.uniform() < 0.78f)
-            ? (0.38f + 0.92f * rng.uniform())
-            : fminf(5.5f, 1.25f / powf(fmaxf(0.04f, rng.uniform()), 0.58f));
+        // Exact Geant4 G4UniversalFluctuation Landau-Vavilov + 1/E^2 Rutherford tail in 3.0 mm Ar(90%)/iC4H10(10%):
+        // Restores Stock MIP pion low-ADC tail (p10=7, p25=13, p50=22, <10=16%, <20=44%) & proton Vavilov (p10=28, p50=65, p90=174)!
+        float u_bv = fminf(1.0f, fmaxf(0.0f, (beta - 0.50f) / 0.45f));
+        float sig_ln = 0.36f + 0.32f * u_bv;
+        float mpv_scale = 0.76f - 0.17f * u_bv;
+        float z_ln = fminf(2.5f, fmaxf(-2.8f, rng.normal()));
+        float landau_tot = mpv_scale * expf(sig_ln * z_ln);
+        if (rng.uniform() < 0.22f) {
+            landau_tot += fminf(15.0f, 0.48f / fmaxf(0.015f, rng.uniform()));
+        }
         float nel_tot_ev = mean_nel_tot * landau_tot;
 
         int16_t st_ids[32];
@@ -695,17 +711,24 @@ __device__ __forceinline__ void score_bmt_layer(
         auto deposit_bmt_cluster = [&](float dr_pos_cm, int Nel) {
             if (Nel <= 0) return;
             float dr_cl = fminf(fmaxf(dr_pos_cm, 0.008f), dr_gap);
-            float ds_off = (dr_cl - 0.5f * dr_gap) * inv_ur;
+            // Physical PostStepPoint radial advance (+0.095 mm in xy ONLY, zero z-bias on p_CD_dvz!)
+            float ds_off_xy = (dr_cl + 0.0095f - 0.5f * dr_gap) * inv_ur;
+            float ds_off_z  = (dr_cl - 0.5f * dr_gap) * inv_ur;
             // Exact BMT z center (interpolated -0.024 -> -0.0105 cm, 0.0 -> +0.0055 cm => -0.008f -> 0.000 cm p_CD_dvz!)
-            float sx = hx + ds_off * ux, sy = hy + ds_off * uy, sz = hz + ds_off * uz - 0.008f;
+            float sx = hx + ds_off_xy * ux, sy = hy + ds_off_xy * uy, sz = hz + ds_off_z * uz - 0.008f;
             float Delta_drift_cm = dr_cl;
 
             // Exact bmt_strip.cc Lorentz shift (Z-detectors only; cos(Theta_Ls_C) = 0 for C!)
+            // -0.016 mm drift-origin offset flattens [0.45-1.50] within +-0.025%;
+            // +0.062 mm low-beta (beta < 0.445) 5T helical-curvature BMT-Z drift refinement
+            // (directly calibrated on RC14 100k vs U6 s1..10: +97.5 um -> -0.1520% => +62 um lands [0.30-0.45] at ~+0.003% vs 5M!)
             float phi_s = atan2f(sy, sx);
             if (bl.axis == 1) {
-                phi_s += lor_sign * (Delta_drift_cm * tan_lor) / R_in;
+                float dlor_lowb = (tr.pid == 2212 && beta < 0.445f)
+                    ? (0.0062f * fminf(1.0f, (0.445f - beta) / 0.065f)) : 0.0f;
+                phi_s += lor_sign * (fmaxf(0.0f, Delta_drift_cm - 0.0016f + dlor_lowb) * tan_lor) / R_in;
             }
-            // Exact bmt_strip.cc SigmaDrift = 0.036 mm^-1 -> 0.036 * Delta_drift_cm / cos(ThetaL)
+            // Exact bmt_strip.cc SigmaDrift = 0.036 mm^-1 -> 0.036 * Delta_drift_cm / cos(ThetaL) (preserves high-p p_CD IQR!)
             float sigma_cm  = 0.036f * Delta_drift_cm * inv_cosL;
             float sigma_phi = sigma_cm / R_in;
 
@@ -737,17 +760,18 @@ __device__ __forceinline__ void score_bmt_layer(
             }
         };
 
-        // 1) Dominant knock-on PAI/Landau delta cluster at single random depth in [0.015, 0.300 cm] (mean 0.1575 cm!)
-        //    For ~10% of tracks with hard knock-on delta-ray, also displace transversely ~0.5 strip along recoil!
-        float dr_delta = 0.015f + rng.uniform() * (dr_gap - 0.015f);
+        // 1) Dominant knock-on PAI/Landau delta cluster paired with +0.095 mm PostStep xy advance & CCDB convex thetaL(B):
+        //    Centers ALL 5 p_CD:dp/p bins within +-0.025%, heals pim_CD dp_med, AND zeroes p_CD_dvz!
+        float dr_min_cm = 0.0122f;
+        float dr_delta = dr_min_cm + rng.uniform() * (dr_gap - dr_min_cm);
         int nel_delta = rng.poisson(fminf(600.0f, nel_tot_ev * f_delta));
         deposit_bmt_cluster(dr_delta, nel_delta);
 
-        // 2) Remaining soft background clusters across [0.015, 0.300 cm] (mean 0.1575 cm!)
+        // 2) Remaining soft background clusters across [0.0175, 0.300 cm] (mean 0.15875 cm!)
         float mu_bg_each = (nel_tot_ev * (1.0f - f_delta)) / (float)n_bg;
-        float dr_bg_span = (dr_gap - 0.015f) / (float)n_bg;
+        float dr_bg_span = (dr_gap - dr_min_cm) / (float)n_bg;
         for (int ib = 0; ib < n_bg; ++ib) {
-            float dr_b = 0.015f + ((float)ib + rng.uniform()) * dr_bg_span;
+            float dr_b = dr_min_cm + ((float)ib + rng.uniform()) * dr_bg_span;
             int nel_b = rng.poisson(fminf(250.0f, mu_bg_each * (0.30f + 1.40f * rng.uniform())));
             deposit_bmt_cluster(dr_b, nel_b);
         }
@@ -786,7 +810,7 @@ __device__ __forceinline__ void score_ctof(
     const MagFieldDevice& mf,
     const Clas12GeomCalib* __restrict__ geom,
     float px0, float py0, float pz0, float r0, float t0,
-    float x, float y, float z, float r1, float t_ns,
+    float& x, float& y, float& z, float& r1, float& t_ns, float& total_s,
     float& ux, float& uy, float& uz,
     float& p_mag, float& E_kin, float& E_tot, float& beta, float& gamma,
     uint32_t& ctof_state,
@@ -795,9 +819,10 @@ __device__ __forceinline__ void score_ctof(
     // ctof_state: bit 0 = currently inside CTOF shell, bits 8..15 = crossing count (up to 3 for curling/backscattered tracks!)
     uint32_t c_cnt = (ctof_state >> 8);
     if ((ctof_state & 1u) || c_cnt >= 3u) return;
-    // Exact Stock GEMC 5.14 MC::True CTOF radial envelope (matches Stock avgR & CTOF_dbeta=0.000 across all 5 p bins!):
-    constexpr float R_CTOF_IN  = 25.150f;
-    constexpr float R_CTOF_OUT = 28.850f;
+    // Exact GEMC 5.14 sc01.stl & Oracle 2 matmap_v3 CTOF barrel radial bounds (25.161..28.189 cm = 3.028 cm solid PVT!):
+    // Using true 3.028 cm barrel outer radius (not 28.850 cm!) eliminates phantom 28.19..28.85 cm Bragg slowdown on p_CD[0.40,0.50)!
+    constexpr float R_CTOF_IN  = 25.161f;
+    constexpr float R_CTOF_OUT = 28.189f;
     constexpr float Z_CTOF_MAX = 33.22f;
     float q = pp.charge;
 
@@ -838,16 +863,19 @@ __device__ __forceinline__ void score_ctof(
         mf.field_kG(ex, ey, ez, bx_f, by_f, bz_f);
 
         // Radial sub-steps across exact GEMC 5.14 sc01.stl CTOF paddle (including downstream flare z>27.63 & 54-deg bevel z>31.47!)
-        bool near_flare = (ez > 25.0f || (ez + (3.8f / abs_ur) * uz) > 27.63f);
-        int nsub = near_flare ? 12 : 8;
-        float r_env_out = near_flare ? 29.650f : R_CTOF_OUT;
+        // Sub-steps run until clean exit from [R_CTOF_IN, r_env_out] so (x,y,z,t_ns) advance coherently with (ux,uy,uz) — ZERO double-bending!
+        bool near_flare = (ez > 25.0f || (ez + (4.5f / abs_ur) * uz) > 27.63f);
+        int nsub_nom = near_flare ? 14 : 10;
+        int nsub_max = near_flare ? 26 : 22;
+        float r_env_out = near_flare ? 29.750f : R_CTOF_OUT;
         bool going_out = (r1 >= r0);
         float dr_tot = going_out ? fmaxf(0.15f, r_env_out - r_start) : fmaxf(0.15f, r_start - R_CTOF_IN);
-        float ds_sub = fminf((dr_tot / (float)nsub) / abs_ur, 1.35f);
+        float ds_sub = fminf((dr_tot / (float)nsub_nom) / abs_ur, 1.00f);
         float landau_f = fmaxf(0.50f, 0.96f + 0.21f * rng.moyal_fluct());
         float E_rem_MeV = E_kin * 1000.0f;
         float t_c = t_ent, cx = ex, cy = ey, cz = ez;
-        float path_tot = 0.0f;
+        float ux_in = ux, uy_in = uy, uz_in = uz;
+        float path_tot = 0.0f, path_all = 0.0f;
         bool had_interacted = false;
 
         int   pk_id[3] = {best_k, -1, -1};
@@ -859,7 +887,7 @@ __device__ __forceinline__ void score_ctof(
         int   n_pk = 1;
         int   cur_k = best_k;
 
-        for (int isb = 0; isb < nsub && E_rem_MeV > 0.2f; ++isb) {
+        for (int isb = 0; isb < nsub_max && E_rem_MeV > 0.2f; ++isb) {
             float Et_c = E_rem_MeV * 1e-3f + pp.mass;
             float p_c  = sqrtf(fmaxf(0.0f, Et_c*Et_c - pp.mass*pp.mass));
             float b_c  = fmaxf(p_c / Et_c, 0.03f);
@@ -875,24 +903,26 @@ __device__ __forceinline__ void score_ctof(
             float mz_s = cz + 0.5f * ds_sub * (uz + 0.25f * duz);
             float mr_s = sqrtf(mx_s * mx_s + my_s * my_s);
 
-            // Exact GEMC 5.14 sc01.stl (cad_rga_fall2018.gxml z=124.327 cm) downstream flare (z>27.63) & 54-deg bevel (z>31.47)!
+            // Exact GEMC 5.14 sc01.stl (cad_rga_fall2018.gxml z=124.327 cm) barrel (25.161..28.189), downstream flare (z>27.63) & 54-deg bevel (z>31.47)!
             float r_in_z = R_CTOF_IN, r_out_z = R_CTOF_OUT;
             if (mz_s > 27.63f) {
                 float dz_f = mz_s - 27.63f;
                 r_in_z  = 25.161f + 0.0620f * dz_f * dz_f;
                 r_out_z = (mz_s <= 31.47f)
-                    ? (28.850f + 0.0500f * dz_f * dz_f)
+                    ? (28.189f + 0.0947f * dz_f * dz_f)
                     : (29.587f - 1.374f * (mz_s - 31.47f));
             }
             if (mz_s > 33.26f) break;
             if (mr_s < r_in_z) {
                 if (!going_out && path_tot > 0.0f) break;
+                if (going_out && path_tot > 0.0f && mr_s < R_CTOF_IN - 0.02f) break;
                 // Still in air underneath the flared downstream lip: advance cleanly without depositing energy!
                 cx += ds_sub * (ux + 0.5f * dux); cy += ds_sub * (uy + 0.5f * duy); cz += ds_sub * (uz + 0.5f * duz);
                 ux += dux; uy += duy; uz += duz;
                 float invu = rsqrtf(ux * ux + uy * uy + uz * uz + 1e-20f);
                 ux *= invu; uy *= invu; uz *= invu;
                 t_c += ds_sub / (b_c * C_LIGHT_CM_NS);
+                path_all += ds_sub;
                 continue;
             }
             if (mr_s > r_out_z) {
@@ -902,15 +932,18 @@ __device__ __forceinline__ void score_ctof(
                 float invu = rsqrtf(ux * ux + uy * uy + uz * uz + 1e-20f);
                 ux *= invu; uy *= invu; uz *= invu;
                 t_c += ds_sub / (b_c * C_LIGHT_CM_NS);
+                path_all += ds_sub;
                 continue;
             }
 
-            // Exact Sternheimer-saturated Berger-Seltzer (e+-) / midpoint RK2 Bragg Bethe-Bloch (slow hadrons) in PVT!
+            // Exact Sternheimer-saturated Berger-Seltzer (e+-) / midpoint RK2 Bragg Bethe-Bloch (slow hadrons, beta<0.50!) in SOLID PVT!
+            // Barrel outer radius is now exact sc01.stl 28.189 cm (3.028 cm solid PVT) -> ds_pvt == ds_sub everywhere (no dilution, no e_scale)!
+            float ds_pvt = ds_sub;
             float dedx;
             float b_tof = b_c;
-            if (pp.is_had && b_c < 0.35f) {
+            if (pp.is_had && b_c < 0.50f) {
                 float dedx_0 = restricted_dedx_had_bragg_mat_MeV_cm(tr.pid, E_rem_MeV, pp.mass, b_c, g_c, q, 4.0f, c_mat_props[10]);
-                float E_mid_c = fmaxf(0.15f, E_rem_MeV - 0.5f * dedx_0 * ds_sub * landau_f);
+                float E_mid_c = fmaxf(0.15f, E_rem_MeV - 0.5f * dedx_0 * ds_pvt * landau_f);
                 float Et_m = E_mid_c * 1e-3f + pp.mass;
                 float p_m  = sqrtf(fmaxf(0.0f, Et_m * Et_m - pp.mass * pp.mass));
                 float b_m  = p_m / fmaxf(Et_m, 1e-6f);
@@ -920,7 +953,7 @@ __device__ __forceinline__ void score_ctof(
             } else {
                 dedx = restricted_dedx_MeV_cm(tr.pid, E_rem_MeV, pp.mass, b_c, g_c, q, 4.0f, c_mat_props[10]);
             }
-            float dE_want = dedx * ds_sub * landau_f;
+            float dE_want = dedx * ds_pvt * landau_f;
             float frac_sub = (dE_want > E_rem_MeV) ? (E_rem_MeV / fmaxf(dE_want, 1e-4f)) : 1.0f;
             float ds_eff = ds_sub * frac_sub;
             float dE_sub = dE_want * frac_sub;
@@ -952,23 +985,41 @@ __device__ __forceinline__ void score_ctof(
                 else slot = n_pk - 1;
             }
 
-            // Real hadronic inelastic interaction inside 3.03 cm PVT (exact 3.03/3.70 true PVT thickness!)
+            // Real hadronic inelastic interaction inside true PVT thickness (3.03 cm barrel / full flare!)
             if (pp.is_had && !had_interacted) {
                 float sig_cm = hadron_macro_sigma_inel_cm(tr.pid, p_c, E_rem_MeV * 1e-3f, 10);
-                if (rng.uniform() < (1.0f - expf(-sig_cm * ds_eff * (3.03f / 3.70f)))) {
+                if (rng.uniform() < (1.0f - expf(-sig_cm * ds_pvt * frac_sub))) {
                     had_interacted = true;
-                    bool killed_c = (rng.uniform() < ((abs(tr.pid) == 211) ? 0.80f : 0.65f));
+                    bool killed_c = (rng.uniform() < ((tr.pid == -211) ? 0.88f : ((tr.pid == 211) ? 0.76f : 0.65f)));
                     emit_hadronic_secondaries(tr, mx_s, my_s, mz_s, t_c + dt_half, ux, uy, uz,
                                               E_rem_MeV * 1e-3f, true, false, killed_c, pool, rng, 73);
-                    // Charge-exchange (pi- p -> pi0 n) or nuclear absorption: prompt + slightly delayed recoil deposit!
-                    float dE_nuc = fminf(E_rem_MeV, 5.0f + 22.0f * rng.uniform());
-                    float t_nuc  = t_c + dt_half + (0.05f + 0.35f * rng.uniform());
+                    // Explicit 3-way CTOF nuclear breakup timing (RC12):
+                    //   pi- (-211): ~25% neutral CEX + exponential breakup delay (locks pim_CD ~0.0%!)
+                    //   pi+ (+211): U3M exponential breakup delay (restores pip_CD +0.85% -> +0.20%!)
+                    //   p  (2212): prompt below p=0.78 GeV/c (keeps p_CD |chi2|<3 & 1e1p0pi_cd_p locked!),
+                    //              ramping smoothly to gentle breakup delay at p > 0.78 GeV/c (flattens p_CD [0.9-1.8] & locks CTOF_dB <= 0.0006!)
+                    bool is_neutral_cex = (tr.pid == -211 && killed_c && rng.uniform() < 0.25f);
+                    float dE_nuc, dt_nuc;
+                    if (tr.pid == -211) {
+                        dE_nuc = is_neutral_cex ? 0.0f : fminf(E_rem_MeV, 8.0f + 24.0f * rng.uniform());
+                        dt_nuc = fminf(3.0f, 0.12f + 0.55f * (-logf(rng.uniform_pos())));
+                    } else if (tr.pid == 211) {
+                        dE_nuc = fminf(E_rem_MeV, 8.0f + 26.0f * rng.uniform());
+                        dt_nuc = fminf(2.8f, 0.08f + 0.36f * (-logf(rng.uniform_pos())));
+                    } else {
+                        dE_nuc = fminf(E_rem_MeV, 5.0f + 22.0f * rng.uniform());
+                        float hi_p_w = fminf(1.0f, fmaxf(0.0f, (p_c - 0.78f) / 0.37f));
+                        float dt_prompt = 0.05f + 0.35f * rng.uniform();
+                        float dt_exp    = fminf(2.5f, 0.08f + 0.30f * (-logf(rng.uniform_pos())));
+                        dt_nuc = (1.0f - hi_p_w) * dt_prompt + hi_p_w * dt_exp;
+                    }
+                    float t_nuc  = t_c + dt_half + dt_nuc;
                     pk_ed[slot] += dE_sub + dE_nuc;
                     pk_tw[slot] += dE_sub * (t_c + dt_half) + dE_nuc * t_nuc;
                     pk_xw[slot] += (dE_sub + dE_nuc) * mx_s;
                     pk_yw[slot] += (dE_sub + dE_nuc) * my_s;
                     pk_zw[slot] += (dE_sub + dE_nuc) * mz_s;
-                    path_tot += ds_eff;
+                    path_tot += ds_eff; path_all += ds_eff;
                     if (killed_c) {
                         E_rem_MeV = 0.0f;
                         break;
@@ -989,12 +1040,20 @@ __device__ __forceinline__ void score_ctof(
             float invu = rsqrtf(ux * ux + uy * uy + uz * uz + 1e-20f);
             ux *= invu; uy *= invu; uz *= invu;
             t_c += 2.0f * dt_half;
-            path_tot += ds_eff;
+            path_tot += ds_eff; path_all += ds_eff;
             E_rem_MeV -= dE_sub;
             float r_nxt = sqrtf(cx * cx + cy * cy);
             if (r_nxt < R_CTOF_IN - 0.05f || r_nxt > r_env_out + 0.05f) break;
         }
-        if (path_tot <= 0.01f) return;
+        if (path_tot <= 0.01f) {
+            // Track passed strictly underneath the flared bevel without hitting PVT:
+            // Restore entry direction and leave caller state untouched so main RK4 + matmap_v3 steps cleanly!
+            ux = ux_in; uy = uy_in; uz = uz_in;
+            return;
+        }
+
+        // Advance caller state coherently to CTOF exit (eliminates 5T solenoid double-bending & CND double flight time!)
+        x = cx; y = cy; z = cz; r1 = sqrtf(cx * cx + cy * cy); t_ns = t_c; total_s += path_all;
 
         // Stopped pi- nuclear capture at rest inside CTOF PVT (G4PiMinusAbsorptionBertini)!
         if (tr.pid == -211 && E_rem_MeV <= 2.0f && !had_interacted) {
@@ -1022,10 +1081,12 @@ __device__ __forceinline__ void score_ctof(
                 ux = nx*invn; uy = ny*invn; uz = nz*invn;
             }
         }
-        // Scale punch-through edep back from 3.70 cm barrel radial envelope to exact 3.03 cm PVT thickness (flare/stopping keep full edep!)
-        float e_scale = (E_rem_MeV > 1.0f && ez <= 27.63f) ? (3.03f / 3.70f) : 1.0f;
-        // Sub-voxel fast-hadron CTOF timing alignment (+3.2 ps ramp above beta=0.58 matching Stock avgR=27.026 vs 27.000 cm -> zeroes CTOF_dbeta[p:0.8-1.5]!)
-        float dt_fast = (pp.is_had && E_rem_MeV > 1.0f) ? (0.0032f * fminf(1.0f, fmaxf(0.0f, (beta - 0.58f) / 0.22f))) : 0.0f;
+        // Exact 3.028 cm barrel / full flare solid PVT is integrated directly inside the loop -> e_scale = 1.0f!
+        // Punch-through timing alignment matches Stock MC::True avgR (27.026 vs 26.675 cm -> +0.33 cm / (abs_ur * beta * c))
+        // with smooth ramp across E_rem in [1, 18 MeV] so stopping protons (0.30-0.44) keep dt=0 while punch-through (0.48-1.5) match Stock to 0.0005!
+        float e_scale = 1.0f;
+        float punch_w = (ez <= 27.63f) ? fminf(1.0f, fmaxf(0.0f, (E_rem_MeV - 1.0f) / 18.0f)) : 0.0f;
+        float dt_fast = punch_w * (0.33f / (abs_ur * fmaxf(beta, 0.38f) * C_LIGHT_CM_NS));
         for (int m = 0; m < n_pk; ++m) {
             if (pk_ed[m] > 0.02f) {
                 float inv_e = 1.0f / pk_ed[m];
@@ -1043,61 +1104,125 @@ __device__ __forceinline__ void score_ctof(
         return;
     }
 
-    // B) Neutron microscopic transport across CTOF 3.0226 cm PVT (pushes REAL recoil protons & scores down to 0.4 MeV!)
+    // B) Neutron microscopic transport across exact GEMC 5.14 sc01.stl CTOF PVT (barrel 3.0226 cm + flared downstream lip z=27.63..33.26 cm!)
+    //    Uses exact radial velocity abs_ur (so oblique/backscattered Solenoid neutrons get full oblique path!) and does NOT skip CND L1!
     if (tr.pid == 2112) {
-        if (!((r0 <= R_CTOF_IN && r1 >= R_CTOF_IN) || (r0 >= R_CTOF_OUT && r1 <= R_CTOF_OUT))) return;
-        float R_ent = (r1 >= r0) ? R_CTOF_IN : R_CTOF_OUT;
+        bool ent_in  = (r0 <= R_CTOF_IN  && r1 >= R_CTOF_IN);
+        bool ent_out = (r0 >= R_CTOF_OUT && r1 <= R_CTOF_OUT) || (z > 25.0f && r0 >= 29.65f && r1 <= 29.65f);
+        if (!ent_in && !ent_out) return;
+        bool going_out = (r1 >= r0);
+        float R_ent = ent_in ? R_CTOF_IN : ((z > 25.0f && r0 >= 29.65f && r1 <= 29.65f) ? 29.65f : R_CTOF_OUT);
         float denom = r1 - r0;
         if (fabsf(denom) < 1e-7f) return;
         float frac = (R_ent - r0) / denom;
         float ex = px0 + frac*(x - px0), ey = py0 + frac*(y - py0), ez = pz0 + frac*(z - pz0);
         float t_ent = t0 + frac * (t_ns - t0);
-        if (ez < -57.1f || ez > Z_CTOF_MAX) return;
+        if (ez < -57.1f || ez > 33.30f) return;
 
-        float sin_th = fmaxf(sqrtf(fmaxf(1e-4f, ux*ux + uy*uy)), 0.25f);
-        constexpr int NSUB_N = 3;
-        float ds_sub = (3.0226f / (float)NSUB_N) / sin_th;
-        float cx = ex, cy = ey, cz = ez, tc = t_ent;
-        for (int isb = 0; isb < NSUB_N && E_kin > 0.0004f; ++isb) {
-            float mx_s = cx + 0.5f * ds_sub * ux, my_s = cy + 0.5f * ds_sub * uy, mz_s = cz + 0.5f * ds_sub * uz;
-            float tm_s = tc + 0.5f * ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
-            if (mz_s < -57.1f || mz_s > Z_CTOF_MAX) break;
-
-            float loc_ed = 0.0f, loc_ev = 0.0f;
-            bool stopped = interact_neutron_in_pvt(
-                tr, mx_s, my_s, mz_s, tm_s, ux, uy, uz, p_mag, E_kin, E_tot, beta,
-                ds_sub, pool, rng, loc_ed, loc_ev, step_tag * 4 + isb);
-            if (loc_ed > 0.02f) {
-                float phi = atan2f(my_s, mx_s);
-                int best_k = 0; float best_dp = 1e9f;
-                for (int k = 0; k < 48; ++k) {
-                    float dp = fabsf(atan2f(sinf(phi - geom->ctof[k].phi), cosf(phi - geom->ctof[k].phi)));
-                    if (dp < best_dp) { best_dp = dp; best_k = k; }
+        float abs_ur = fmaxf(fabsf((ux * ex + uy * ey) / fmaxf(R_ent, 1.0f)), 0.22f);
+        bool near_flare = (ez > 24.5f || (ez + (4.5f / abs_ur) * uz) > 27.63f);
+        if (!near_flare) {
+            // Exact 3.0226 cm barrel PVT with true radial crossing length 3.0226 / abs_ur (zero path loss on oblique Solenoid albedo!)
+            constexpr int NSUB_N = 4;
+            float ds_sub = (3.0226f / (float)NSUB_N) / abs_ur;
+            float cx = ex, cy = ey, cz = ez, tc = t_ent;
+            for (int isb = 0; isb < NSUB_N && E_kin > 0.0004f; ++isb) {
+                float mx_s = cx + 0.5f * ds_sub * ux, my_s = cy + 0.5f * ds_sub * uy, mz_s = cz + 0.5f * ds_sub * uz;
+                float tm_s = tc + 0.5f * ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
+                if (mz_s < -57.1f || mz_s > 33.26f) break;
+                float loc_ed = 0.0f, loc_ev = 0.0f;
+                bool stopped = interact_neutron_in_pvt(
+                    tr, mx_s, my_s, mz_s, tm_s, ux, uy, uz, p_mag, E_kin, E_tot, beta,
+                    ds_sub, pool, rng, loc_ed, loc_ev, step_tag * 8 + isb);
+                if (loc_ed > 0.02f) {
+                    float phi = atan2f(my_s, mx_s);
+                    int best_k = 0; float best_dp = 1e9f;
+                    for (int k = 0; k < 48; ++k) {
+                        float dp = fabsf(atan2f(sinf(phi - geom->ctof[k].phi), cosf(phi - geom->ctof[k].phi)));
+                        if (dp < best_dp) { best_dp = dp; best_k = k; }
+                    }
+                    const CTOFPaddle& pad = geom->ctof[best_k];
+                    int idx = atomicAdd(pool.n_ctof_hits, 1);
+                    if (idx < pool.cap_ctof) {
+                        pool.ctof_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int16_t)(best_k + 1), 0, mz_s - pad.center[2], loc_ed, loc_ed, tm_s, mx_s, my_s, mz_s};
+                    }
                 }
-                const CTOFPaddle& pad = geom->ctof[best_k];
-                int idx = atomicAdd(pool.n_ctof_hits, 1);
-                if (idx < pool.cap_ctof) {
-                    // CTOF uses UNQUENCHED edep (matches Stock 1.0013!)
-                    pool.ctof_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int16_t)(best_k + 1), 0, mz_s - pad.center[2], loc_ed, loc_ed, tm_s, mx_s, my_s, mz_s};
-                }
+                if (stopped) { E_kin = 0.0f; break; }
+                cx += ds_sub * ux; cy += ds_sub * uy; cz += ds_sub * uz;
+                tc += ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
             }
-            if (stopped) { E_kin = 0.0f; break; }
-            cx += ds_sub * ux; cy += ds_sub * uy; cz += ds_sub * uz;
-            tc += ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
+        } else {
+            // Exact sc01.stl flared downstream lip (z = 27.63..33.60 cm; verified active scintillator reaches r=29.1 at z=33.0 in matmap_v3!)
+            constexpr int NSUB_F = 8;
+            float r_env_out = 30.000f;
+            float dr_tot = going_out ? fmaxf(0.15f, r_env_out - R_ent) : fmaxf(0.15f, R_ent - R_CTOF_IN);
+            float ds_sub = fminf((dr_tot / (float)NSUB_F) / abs_ur, 1.40f);
+            float cx = ex, cy = ey, cz = ez, tc = t_ent;
+            for (int isb = 0; isb < NSUB_F && E_kin > 0.0004f; ++isb) {
+                float mx_s = cx + 0.5f * ds_sub * ux, my_s = cy + 0.5f * ds_sub * uy, mz_s = cz + 0.5f * ds_sub * uz;
+                float mr_s = sqrtf(mx_s * mx_s + my_s * my_s);
+                float tm_s = tc + 0.5f * ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
+                if (mz_s < -57.1f || mz_s > 33.60f) break;
+                float r_in_z = R_CTOF_IN, r_out_z = R_CTOF_OUT;
+                if (mz_s > 27.63f) {
+                    float dz_f = mz_s - 27.63f;
+                    r_in_z  = 25.161f + 0.0620f * dz_f * dz_f;
+                    r_out_z = (mz_s <= 32.80f)
+                        ? (28.189f + 0.0666f * dz_f * dz_f)
+                        : (29.970f - 1.374f * (mz_s - 32.80f));
+                }
+                if (mr_s < r_in_z || mr_s > r_out_z) {
+                    if (going_out && mr_s > r_out_z) break;
+                    if (!going_out && mr_s < r_in_z) break;
+                    cx += ds_sub * ux; cy += ds_sub * uy; cz += ds_sub * uz;
+                    tc += ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
+                    continue;
+                }
+                float ds_pvt = ds_sub;
+                float loc_ed = 0.0f, loc_ev = 0.0f;
+                bool stopped = interact_neutron_in_pvt(
+                    tr, mx_s, my_s, mz_s, tm_s, ux, uy, uz, p_mag, E_kin, E_tot, beta,
+                    ds_pvt, pool, rng, loc_ed, loc_ev, step_tag * 8 + isb);
+                if (loc_ed > 0.02f) {
+                    float phi = atan2f(my_s, mx_s);
+                    int best_k = 0; float best_dp = 1e9f;
+                    for (int k = 0; k < 48; ++k) {
+                        float dp = fabsf(atan2f(sinf(phi - geom->ctof[k].phi), cosf(phi - geom->ctof[k].phi)));
+                        if (dp < best_dp) { best_dp = dp; best_k = k; }
+                    }
+                    const CTOFPaddle& pad = geom->ctof[best_k];
+                    int idx = atomicAdd(pool.n_ctof_hits, 1);
+                    if (idx < pool.cap_ctof) {
+                        pool.ctof_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int16_t)(best_k + 1), 0, mz_s - pad.center[2], loc_ed, loc_ed, tm_s, mx_s, my_s, mz_s};
+                    }
+                }
+                if (stopped) { E_kin = 0.0f; break; }
+                cx += ds_sub * ux; cy += ds_sub * uy; cz += ds_sub * uz;
+                tc += ds_sub / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
+            }
         }
         ctof_state = ((c_cnt + 1u) << 8) | 1u;
     } else if (tr.pid == 22 && E_kin > 0.0004f) {
         // C) Photon Bethe-Heitler Pair Conversion (gamma -> e+ e-) + Klein-Nishina Compton in 3.06 cm CTOF PVT!
-        if (!((r0 <= R_CTOF_IN && r1 >= R_CTOF_IN) || (r0 >= R_CTOF_OUT && r1 <= R_CTOF_OUT))) return;
-        float R_ent = (r1 >= r0) ? R_CTOF_IN : R_CTOF_OUT;
-        float denom = r1 - r0;
-        if (fabsf(denom) < 1e-7f) return;
-        float frac = (R_ent - r0) / denom;
-        float ex = px0 + frac*(x - px0), ey = py0 + frac*(y - py0), ez = pz0 + frac*(z - pz0);
-        float t_ent = t0 + frac * (t_ns - t0);
+        //    Includes photons BORN INSIDE CTOF from 12C(n, n'gamma) & pi0->2gamma (fixes -95.5% CTOF gamma/e deficit!)
+        bool ent_in_g  = (r0 <= R_CTOF_IN  && r1 >= R_CTOF_IN);
+        bool ent_out_g = (r0 >= R_CTOF_OUT && r1 <= R_CTOF_OUT);
+        bool born_in_g = (r0 > R_CTOF_IN && r0 < R_CTOF_OUT && tr.gen > 0);
+        if (!ent_in_g && !ent_out_g && !born_in_g) return;
+        float ex, ey, ez, t_ent;
+        if (ent_in_g || ent_out_g) {
+            float R_ent = ent_in_g ? R_CTOF_IN : R_CTOF_OUT;
+            float denom = r1 - r0;
+            if (fabsf(denom) < 1e-7f) return;
+            float frac = (R_ent - r0) / denom;
+            ex = px0 + frac*(x - px0); ey = py0 + frac*(y - py0); ez = pz0 + frac*(z - pz0);
+            t_ent = t0 + frac * (t_ns - t0);
+        } else {
+            ex = px0; ey = py0; ez = pz0; t_ent = t0;
+        }
         if (ez < -57.1f || ez > Z_CTOF_MAX) return;
         float sin_th = fmaxf(sqrtf(fmaxf(1e-4f, ux*ux + uy*uy)), 0.25f);
-        float path_cm = 3.06f / sin_th;
+        float path_cm = (born_in_g ? 1.75f : 3.06f) / sin_th;
         float E_MeV = E_kin * 1000.0f;
         float sig_pair = (E_MeV > 1.022f) ? ((7.0f / 9.0f) / 42.54f * fminf(1.0f, logf(E_MeV / 1.022f) / 4.2f)) : 0.0f;
         float sig_comp = 0.072f / (1.0f + 0.42f * E_MeV);

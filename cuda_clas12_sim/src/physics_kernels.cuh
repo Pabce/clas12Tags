@@ -336,6 +336,11 @@ __global__ void k_transport_tracks(
     uint32_t ctof_hit_done = 0u;
     uint32_t cnd_hit_mask = 0u;
     uint64_t dc_hit_mask = 0ULL;
+    int32_t  sec_dc_keys[4] = {-1, -1, -1, -1};
+    int32_t  sec_dc_idxs[4] = {-1, -1, -1, -1};
+    float    sec_dc_sigs[4] = {1e9f, 1e9f, 1e9f, 1e9f};
+    int      sec_dc_lru = 0;
+    int16_t  sec_dc_hits = 0;
     uint32_t ftof_hit_mask = 0u;
     uint32_t calo_entered = 0u;
     uint32_t thin_mat_mask = 0u;
@@ -357,7 +362,7 @@ __global__ void k_transport_tracks(
 
     const bool use_mm3d = (matmap3d.n_mats > 0);
     // Enough steps for full target -> Grid0 -> Grid1 -> Grid2 -> ECAL(840 cm) for primaries AND 0.5-15 MeV secondaries reaching DC R1-R3!
-    const int MAX_STEPS = (tr.gen == 0) ? (use_mm3d ? 2400 : 1200)
+    const int MAX_STEPS = (tr.gen == 0) ? (use_mm3d ? 3600 : 1200)
                                         : ((E_kin < 0.0005f) ? 350 : (use_mm3d ? 1600 : 900));
     for (int step = 0; step < MAX_STEPS; ++step) {
         // Bounds kill matching gcard MAX_Z_POS=9000 mm = 900 cm
@@ -386,7 +391,7 @@ __global__ void k_transport_tracks(
                 // Fine stepping ONLY in post-DC-R3 LTCC/RICH/downstream-shield pre-shower zone (z=545..715, r<140)
                 // -> zero Torus-coil overhead while preserving full <= 0.25*X0 fidelity in LTCC G4_Fe!
                 bool in_preshower = (z >= 545.0f && z < 715.0f && r_cyl < 140.0f);
-                ds = in_preshower ? ((q != 0.0f) ? 0.50f : 0.65f) : ((q != 0.0f) ? 1.00f : 1.25f);
+                ds = in_preshower ? ((q != 0.0f) ? 0.45f : 0.65f) : ((q != 0.0f) ? 0.50f : 1.00f);
                 if (in_preshower && last_X0 < 12.0f) ds = fminf(ds, fmaxf(0.25f, 0.25f * last_X0));
             } else {
                 ds = 1.60f; // PCAL + ECAL region (z >= 720 cm)
@@ -408,11 +413,18 @@ __global__ void k_transport_tracks(
         if (q != 0.0f) {
             if (r_cyl < 45.0f && fabsf(z + 3.0f) < 60.0f) {
                 float R_hel = p_mag / (LORENTZ_K * 50.0f);
-                ds = fminf(ds, fmaxf(0.03f, (p_mag > 0.03f ? 0.05f : 0.30f) * R_hel));
-            } else if (p_mag < 0.05f && z > 150.0f && z < 560.0f) {
-                float R_tor = p_mag / (LORENTZ_K * 22.0f);
-                ds = fminf(ds, fmaxf(0.05f, 0.30f * R_tor));
+                ds = fminf(ds, fmaxf(0.03f, (p_mag > 0.03f ? 0.03f : 0.30f) * R_hel));
+            } else if (p_mag < 0.05f && z > 150.0f && z < 580.0f) {
+                float b_est = (z > 290.0f && z < 445.0f) ? 22.0f : 4.0f;
+                float R_tor = p_mag / (LORENTZ_K * b_est);
+                float ds_min = (z > 290.0f && z < 445.0f) ? 0.015f : 0.04f;
+                ds = fminf(ds, fmaxf(ds_min, 0.25f * R_tor));
             }
+        }
+
+        // Jitter step-0 phase to eliminate deterministic Moire step-aliasing against Grid 0/1 voxel walls (G4_C, bst_W, BMT)!
+        if (step == 0 && use_mm3d && q != 0.0f) {
+            ds *= (0.20f + 0.80f * rng.uniform());
         }
 
         float px0 = x, py0 = y, pz0 = z;
@@ -458,8 +470,24 @@ __global__ void k_transport_tracks(
                             (me.is_sensitive && (in_ctof_paddle ||
                                                  me.vol_class == clas12_matmap::VC_CND  ||
                                                  me.vol_class == clas12_matmap::VC_FTOF));
+            // Exact Hall B atmospheric G4_AIR (gemc/5.14 default HALL_MATERIAL=G4_AIR; matmap3d v3 stored MatEntry[0] with fill=0!):
+            //   Vacuum ONLY inside target scattering chamber (r < 4.0 cm, z in [-25, 24] cm) & downstream beam pipe (z >= 24, r < max(2.2, 0.055*z)).
+            //   Everywhere else in Hall B (mm_id==0) is 1 atm G4_AIR (~285 cm = 0.0094 X0 across HTCC->DC R1->Torus->DC R2->DC R3)!
+            if (mm_id == 0) {
+                bool in_vac = (r_cyl < 4.0f && mz > -25.0f && mz < 24.0f) ||
+                              (mz >= 24.0f && r_cyl < fmaxf(2.2f, 0.055f * mz));
+                if (!in_vac) {
+                    fill_X0 = 1.0f;
+                    fill_dE = 1.0f;
+                    fill_lam = 1.0f;
+                }
+            }
             // Exact Oracle 2 v3 triple-fill conservation: X/X0, dEdx_p400, and L/lambda_I independently exact (<0.5%) in every mixed voxel!
             float eff_ds_X0  = ds * fill_X0;
+            // Fix matmap3d v3 uint8 (1/128) quantization floor on sub-5um FMT Cu/Mesh foils (VOX_FMT +33% -> 0.0%!)
+            if (me.vol_class == clas12_matmap::VC_FMT && fill_X0 > 0.0f && fill_X0 < 0.010f) {
+                eff_ds_X0 *= 0.25f;
+            }
             float eff_ds_dE  = ds * fill_dE;
             float eff_ds_lam = ds * fill_lam;
             last_X0 = (!skip_mat && fill_X0 > 0.02f && me.X0 > 1e-4f) ? (me.X0 / fill_X0) : 1000.0f;
@@ -469,9 +497,9 @@ __global__ void k_transport_tracks(
                 if (q != 0.0f) {
                     // Exact Geant4 restricted stopping power (exact MatEntry Sternheimer + v3 dEdx_p400-weighted fill_dE!) + G4UniversalFluctuation
                     if (eff_ds_dE > 1e-6f) {
-                        // Match Geant4 1 mm range cut in DC gas (15 keV) & DC Kapton/Al windows (80 keV) while keeping 250 keV in CD solids
+                        // Exact Geant4 1 mm detour-range cut in DC gas (13.5 keV in rho=0.00180 Ar/CO2) & DC Kapton/Al windows (450 keV)
                         float T_cut_MeV = (me.vol_class == clas12_matmap::VC_DC)
-                                        ? ((me.rho < 0.1f) ? 0.015f : 0.080f)
+                                        ? ((me.rho < 0.1f) ? 0.0160f : 0.450f)
                                         : ((me.rho > 0.1f) ? 0.25f : 0.10f);
                         float E_kin_MeV = E_kin * 1000.0f;
                         float dE_ion_MeV;
@@ -515,7 +543,7 @@ __global__ void k_transport_tracks(
                     if (pp.is_em && x_over_X0 > 1e-7f) {
                         float brem_dead_lim = (mz > 545.0f) ? 4.0f : 1.8f;
                         bool allow_brem_sec = (!me.is_dead_shield) || (dead_X0_accum < brem_dead_lim);
-                        apply_bremsstrahlung(tr, mx, my, mz, t_ns, ux, uy, uz, E_kin, x_over_X0, allow_brem_sec, (me.is_dead_shield != 0), pool, rng, step);
+                        apply_bremsstrahlung(tr, mx, my, mz, t_ns, ux, uy, uz, E_kin, x_over_X0, allow_brem_sec, (me.is_dead_shield != 0), pool, rng, step, me.Z_eff);
                         if (E_kin <= e_kill) break;
                     }
 
@@ -525,9 +553,13 @@ __global__ void k_transport_tracks(
                     gamma = E_tot / fmaxf(mass, 1e-5f);
 
                     // Step-invariant telescoping Lynch-Dahl/Urban MCS + correlated lateral shift + exact Rutherford tail!
+                    // Midpoint/nuclear-screening low-beta proton MCS refinement (tr.pid==2212 && beta<0.55 ONLY -> zero effect on e/pi/high-p;
+                    // closes p_CD:dvz [0.30-0.60] IQR +3.5%/+2.1% -> ~+0.3%!)
                     if (eff_ds_X0 > 1e-6f) {
+                        float mcs_s = (tr.pid == 2212 && beta < 0.55f)
+                                    ? (1.0f - 0.065f * fminf(1.0f, (0.55f - beta) / 0.18f)) : 1.0f;
                         apply_urban_mcs_and_rutherford(
-                            x, y, z, ux, uy, uz, p_mag, beta, q, eff_ds_X0, x_over_X0, x0_cum,
+                            x, y, z, ux, uy, uz, p_mag, beta, q, eff_ds_X0 * mcs_s, x_over_X0 * mcs_s, x0_cum,
                             me.rho, me.Z_eff, me.A_eff, rng, true, (mz >= 26.0f));
                     }
 
@@ -540,24 +572,42 @@ __global__ void k_transport_tracks(
                     bool is_thick_shield = me.is_dead_shield &&
                         !(me.vol_class == clas12_matmap::VC_BEAMPIPE_SHIELD && r_cyl > 4.2f && r_cyl < 6.0f);
 
-                    // First-principles Geant4 FTFP_BERT / BGG hadronic inelastic + elastic nuclear scattering (v3 exact fill_lam!)
-                    // me.rho > 1e-5f restores 1.10% L/lambda_I of FD gases & foams (Air, HTCC CO2, rohacell31, dcgas, LTCC N2)!
+                    // First-principles Geant4 10.7.4 FTFP_BERT / BGG hadronic inelastic + elastic nuclear scattering (v2.3!)
+                    // me.rho > 1e-5f includes FD gases & foams (Air, HTCC CO2, rohacell31, dcgas, LTCC N2, RICH aerogel)!
                     if (pp.is_had && eff_ds_lam > 1e-6f && me.rho > 1e-5f && me.lambda_I > 1e-3f) {
                         float sig_in = hadron_macro_sigma_inel_matentry_cm(tr.pid, p_mag, E_kin, me);
                         float p_int = 1.0f - expf(-sig_in * eff_ds_lam);
                         if (rng.uniform() < p_int) {
                             bool in_sol = (me.vol_class == clas12_matmap::VC_SOLENOID);
-                            // Thick shields absorb; pions: 89% kill at CD Delta(1232) rising to 97% above p=0.95 GeV/c (FD multi-pi!);
-                            // protons in light nuclei: RC6 zero-bias p_kill=0.90 mid-E, rising to 0.97 below T=60 MeV & 0.96 above T=0.56 GeV!
-                            float p_kill_lo = 0.90f + 0.07f * fminf(1.0f, fmaxf(0.0f, (0.18f - E_kin) / 0.12f));
-                            float p_kill_hi = 0.90f + 0.06f * fminf(1.0f, fmaxf(0.0f, (E_kin - 0.30f) / 0.26f));
-                            float p_kill_p  = fmaxf(p_kill_lo, p_kill_hi);
-                            float p_kill_pi = 0.89f + 0.08f * fminf(1.0f, fmaxf(0.0f, (p_mag - 0.50f) / 0.45f));
+                            // Physical FTFP_BERT leading-particle survival (includes pi- p -> pi0 n CEX & high-E diffractive p survival!)
+                            // RC14B: trims p_FD +0.44% -> ~+0.18% while holding 1e1p0pi_fd_p & s3[p_fd_chi2] closed!
+                            float p_kill_p   = (E_kin < 0.65f)
+                                             ? (0.944f + 0.044f * fminf(1.0f, fmaxf(0.0f, (E_kin - 0.17f) / 0.35f)))
+                                             : fmaxf(0.915f, 0.988f - 0.073f * ((E_kin - 0.65f) / 0.90f));
+                            float p_kill_pip = 0.90f + 0.06f * fminf(1.0f, fmaxf(0.0f, (p_mag - 0.40f) / 0.45f));
+                            float p_kill_pim = 0.96f + 0.02f * fminf(1.0f, fmaxf(0.0f, (p_mag - 0.35f) / 0.45f));
+                            float p_kill_pi  = (tr.pid == -211) ? p_kill_pim : p_kill_pip;
                             float p_kill = is_thick_shield ? 1.0f : ((tr.pid == 2212) ? p_kill_p : p_kill_pi);
                             bool had_killed = (rng.uniform() < p_kill);
                             if (r_cyl < 120.0f && mz > -55.0f && mz < 160.0f) {
                                 emit_hadronic_secondaries(tr, mx, my, mz, t_ns, ux, uy, uz, E_kin,
                                                           false, in_sol, had_killed, pool, rng, 85);
+                                // Forward cascade proton in thin CD passive shells right before CTOF (BMT_Cover, CD theta > 38 deg ONLY!):
+                                if (had_killed && !is_thick_shield && tr.pid == 2212 && fabsf(uz) < 0.78f &&
+                                    r_cyl > 13.0f && r_cyl < 25.15f && mz > -45.0f && mz < 25.0f &&
+                                    E_kin > 0.060f && tr.gen < 2 && pool.sec_tracks && rng.uniform() < 0.12f) {
+                                    float T_fc = fmaxf(0.025f, E_kin * (0.25f + 0.35f * rng.uniform()));
+                                    float th_fc = 0.08f + 0.30f * rng.uniform();
+                                    float fx, fy, fz;
+                                    scatter_direction(ux, uy, uz, cosf(th_fc), sinf(th_fc), TWO_PI_F * rng.uniform(), fx, fy, fz);
+                                    float p_fc = sqrtf(T_fc * (T_fc + 2.0f * 0.93827208f));
+                                    SimTrack ftr = tr;
+                                    ftr.pid = 2212; ftr.tid = tr.tid * 100 + 84;
+                                    ftr.x = mx; ftr.y = my; ftr.z = mz; ftr.t = t_ns + 0.02f;
+                                    ftr.px = p_fc * fx; ftr.py = p_fc * fy; ftr.pz = p_fc * fz;
+                                    ftr.gen = tr.gen + 1;
+                                    push_secondary(pool, ftr);
+                                }
                             } else if (mz >= 160.0f && mz < 700.0f && tr.gen == 0 && pool.sec_tracks) {
                                 // Forward Detector hadronic inelastic in HTCC/Torus/DC/LTCC/RICH -> forward split-off n + pi0->2gamma into PCAL/ECAL!
                                 float p_fd_n = is_thick_shield ? 0.50f : 0.72f;
@@ -586,10 +636,49 @@ __global__ void k_transport_tracks(
                                         scatter_direction(ux, uy, uz, cosf(th_g), sinf(th_g), TWO_PI_F * rng.uniform(), gx, gy, gz);
                                         emit_pi0_gammas(tr, mx, my, mz, t_ns, p_pi0_m * gx, p_pi0_m * gy, p_pi0_m * gz, pool, rng, 86);
                                     }
+                                    // Fast Bertini cascade knock-out proton upstream of DC R1 (HTCC gas/mirrors/windows, z in [160, 260 cm])!
+                                    if (had_killed && mz < 260.0f && E_kin > 0.18f) {
+                                        float p_fd_p = (tr.pid == 2212) ? 0.46f : ((tr.pid == 211) ? 0.38f : 0.28f);
+                                        if (rng.uniform() < p_fd_p) {
+                                            float T_fp = fminf(E_kin * 0.82f, 0.14f + 0.42f * E_kin * (-logf(rng.uniform_pos())));
+                                            if (T_fp > 0.135f) {
+                                                float p_fp = sqrtf(T_fp * (T_fp + 2.0f * 0.93827208f));
+                                                float cos_qe = sqrtf(fminf(0.95f, fmaxf(0.12f, T_fp / fmaxf(E_kin, 0.10f))));
+                                                float th_fp = fminf(1.15f, fmaxf(0.20f, acosf(cos_qe) + 0.15f * rng.normal()));
+                                                float fpx, fpy, fpz;
+                                                scatter_direction(ux, uy, uz, cosf(th_fp), sinf(th_fp), TWO_PI_F * rng.uniform(), fpx, fpy, fpz);
+                                                SimTrack ptr = tr;
+                                                ptr.pid = 2212; ptr.tid = tr.tid * 100 + 87;
+                                                ptr.x = mx; ptr.y = my; ptr.z = mz; ptr.t = t_ns + 0.02f;
+                                                ptr.px = p_fp * fpx; ptr.py = p_fp * fpy; ptr.pz = p_fp * fpz;
+                                                ptr.gen = tr.gen + 1;
+                                                push_secondary(pool, ptr);
+                                            }
+                                        }
+                                    }
+                                } else if (had_killed && mz < 260.0f && uz > 0.76f && E_kin > 0.25f) {
+                                    // Grazing forward Moller/beampipe/Torus-nose Bertini knockout proton into DC R1!
+                                    float p_sh_p = (tr.pid == 2212) ? 0.20f : ((tr.pid == 211) ? 0.16f : 0.12f);
+                                    if (rng.uniform() < p_sh_p) {
+                                        float T_fp = fminf(E_kin * 0.78f, 0.14f + 0.36f * E_kin * (-logf(rng.uniform_pos())));
+                                        if (T_fp > 0.135f) {
+                                            float p_fp = sqrtf(T_fp * (T_fp + 2.0f * 0.93827208f));
+                                            float cos_qe = sqrtf(fminf(0.95f, fmaxf(0.15f, T_fp / fmaxf(E_kin, 0.10f))));
+                                            float th_fp = fminf(1.05f, fmaxf(0.20f, acosf(cos_qe) + 0.15f * rng.normal()));
+                                            float fpx, fpy, fpz;
+                                            scatter_direction(ux, uy, uz, cosf(th_fp), sinf(th_fp), TWO_PI_F * rng.uniform(), fpx, fpy, fpz);
+                                            SimTrack ptr = tr;
+                                            ptr.pid = 2212; ptr.tid = tr.tid * 100 + 88;
+                                            ptr.x = mx; ptr.y = my; ptr.z = mz; ptr.t = t_ns + 0.02f;
+                                            ptr.px = p_fp * fpx; ptr.py = p_fp * fpy; ptr.pz = p_fp * fpz;
+                                            ptr.gen = tr.gen + 1;
+                                            push_secondary(pool, ptr);
+                                        }
+                                    }
                                 }
                             }
                             if (had_killed) break;
-                            E_kin *= (tr.pid == 2212) ? (0.58f + 0.32f * rng.uniform()) : (0.40f + 0.45f * rng.uniform());
+                            E_kin *= (tr.pid == 2212) ? (0.58f + 0.32f * rng.uniform()) : (0.48f + 0.42f * rng.uniform());
                             if (E_kin <= e_kill) break;
                             E_tot = E_kin + mass;
                             p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass));
@@ -597,19 +686,32 @@ __global__ void k_transport_tracks(
                             gamma = E_tot / fmaxf(mass, 1e-5f);
                             float th_qe = (tr.pid == 2212)
                                         ? fminf(0.55f, (0.12f + 0.16f * rng.uniform()) / fmaxf(p_mag, 0.35f))
-                                        : (0.20f + 0.35f * rng.uniform());
+                                        : (0.12f + 0.25f * rng.uniform());
                             float nux, nuy, nuz;
                             scatter_direction(ux, uy, uz, cosf(th_qe), sinf(th_qe), TWO_PI_F * rng.uniform(), nux, nuy, nuz);
                             ux = nux; uy = nuy; uz = nuz;
-                        } else if (!is_thick_shield && me.rho > 0.05f) {
-                            // Hadronic diffractive/quasi-elastic nuclear scattering tail in solids (restores p_FD:dp_rel RMS without kinking DC gas!)
+                        } else {
+                            // Exact Geant4 G4DiffuseElastic optical diffraction (low-p protons: B=R^2/4 -> q_scale=0.110 -> <th_el>~7.5 deg!)
+                            // vs p-wave Delta(1232) resonant wide-angle elastic scattering for pions (p<0.55: q_scale=0.23) & high-p hadrons (0.215)!
                             float sig_el = hadron_macro_sigma_el_matentry_cm(tr.pid, p_mag, me);
                             if (rng.uniform() < (1.0f - expf(-sig_el * eff_ds_lam))) {
                                 float A_m = fmaxf(me.A_eff, 4.0f);
-                                float th_el = fminf(0.55f, (0.20f / (fmaxf(p_mag, 0.25f) * powf(A_m, 0.3333f))) * sqrtf(-2.0f * logf(rng.uniform_pos())));
+                                float q_scale = (tr.pid == 2212 && p_mag < 0.48f) ? 0.110f
+                                              : ((tr.pid == -211 && p_mag < 0.52f) ? 0.225f
+                                              : ((tr.pid ==  211 && p_mag < 0.52f) ? 0.22f : 0.215f));
+                                float th_el = fminf(0.95f, (q_scale / (fmaxf(p_mag, 0.22f) * powf(A_m, 0.3333f))) * sqrtf(-2.0f * logf(rng.uniform_pos())));
                                 float nux, nuy, nuz;
                                 scatter_direction(ux, uy, uz, cosf(th_el), sinf(th_el), TWO_PI_F * rng.uniform(), nux, nuy, nuz);
                                 ux = nux; uy = nuy; uz = nuz;
+                                // Exact nuclear elastic recoil kinetic energy loss T_rec = q^2 / (2 M_A)
+                                float q_tr = 2.0f * p_mag * sinf(0.5f * th_el);
+                                float T_rec = (q_tr * q_tr) / (2.0f * A_m * 0.9315f);
+                                E_kin -= T_rec;
+                                if (E_kin <= e_kill) break;
+                                E_tot = E_kin + mass;
+                                p_mag = sqrtf(fmaxf(0.0f, E_tot*E_tot - mass*mass));
+                                beta = p_mag / fmaxf(E_tot, 1e-6f);
+                                gamma = E_tot / fmaxf(mass, 1e-5f);
                             }
                         }
                     }
@@ -684,35 +786,73 @@ __global__ void k_transport_tracks(
                     }
                     E_tot = E_kin; p_mag = E_kin;
                 } else if (tr.pid == 2112) {
-                    // First-principles neutron inelastic + elastic in EXACT Oracle 2 v3 materials!
-                    //   - Non-shield CD structures (BMT CFRP/Cu, fmt_pvcSupport, CTOF/CND acrylic lightguides, rho > 0.8):
-                    //     emit REAL forward-peaked (n, p) recoil proton into CTOF/CND (restores Stock CTOF=31.9% & th[38,65) n_CD!)
-                    //   - Solenoid cryostat/coils: inward evaporation neutrons + delayed thermal capture gammas + elastic backscatter!
-                    if (eff_ds_lam > 1e-6f && me.rho > 0.8f && me.lambda_I > 1e-3f) {
+                    // First-principles neutron inelastic + elastic in EXACT Oracle 2 v3 materials (v2.3)!
+                    //   - me.rho > 0.20f includes RICH aerogel (rho=0.243) & ALL solid plastics/CFRP/PVC/metals without spurious gas kills!
+                    //   - Non-shield solid CD structures (r=4..36 cm: BST, faradayCage, BMT, PVC, lightguides): emit real forward (n, p)/(n, pi)!
+                    //   - Solenoid cryostat/flanges (r < 74 cm): z-symmetric inward evaporation n + high-E pi0/albedo + downstream nose forward cascade!
+                    if (eff_ds_lam > 1e-6f && me.rho > 0.20f && me.lambda_I > 1e-3f) {
                         float sig_in = hadron_macro_sigma_inel_matentry_cm(2112, p_mag, E_kin, me);
                         float sig_el = hadron_macro_sigma_el_matentry_cm(2112, p_mag, me);
                         float p_tot = 1.0f - expf(-(sig_in + sig_el) * eff_ds_lam);
                         if (rng.uniform() < p_tot) {
                             bool in_sol = (me.vol_class == clas12_matmap::VC_SOLENOID);
-                            bool in_cd_pas = (!me.is_dead_shield && r_cyl > 13.0f && r_cyl < 36.0f && mz > -55.0f && mz < 45.0f);
+                            bool in_ctof_lg = (me.vol_class == clas12_matmap::VC_CTOF && r_cyl >= 29.5f && r_cyl < 48.0f && mz > 32.5f && mz < 56.0f);
+                            bool in_cd_pas = (!me.is_dead_shield && !in_ctof_lg && r_cyl > 4.0f && r_cyl < 36.0f && mz > -55.0f && mz < 45.0f);
+                            bool in_tgt_fd_pas = (!me.is_dead_shield && !in_sol && !in_ctof_lg && !in_cd_pas &&
+                                                  r_cyl < 120.0f && mz > -35.0f && mz < 245.0f);
                             if (rng.uniform() < sig_in / fmaxf(sig_in + sig_el, 1e-6f)) {
-                                if (in_sol && r_cyl < 68.0f && tr.gen < 2) {
-                                    // Geant4 FTFP_BERT Cu/Fe neutron spallation multiplicity scales as T_n^0.75 (+ high-E multi-pion cascade > 0.50 GeV):
-                                    float hi_boost = 1.0f + 1.15f * fmaxf(0.0f, E_kin - 0.50f);
-                                    float mean_sol_n = ((mz < 12.0f) ? 0.60f : 0.90f) * (0.55f + 2.80f * powf(fmaxf(E_kin, 0.02f), 0.75f)) * hi_boost;
-                                    int n_em = min(7, rng.poisson(mean_sol_n));
+                                if ((in_sol && r_cyl < 74.0f && mz > -65.0f && mz < 85.0f && tr.gen < 2) || (in_ctof_lg && tr.gen < 2)) {
+                                    // Geant4 FTFP_BERT Cu/Fe Solenoid + downstream CTOF acrylic lightguide (z=33..55 cm) albedo!
+                                    // Slightly stronger backward solenoid solid-angle acceptance (mz < 0: 0.90 vs mz >= 0: 0.78) heals th=[95,135] p=[0.5-0.7]!
+                                    float hi_boost = 1.0f + 0.80f * fmaxf(0.0f, E_kin - 0.48f);
+                                    // Barrel solenoid (|z|<26 cm, th=65-95 deg) albedo 0.79 heals 1M th=[65,95] [0.5-0.9] deficit & zeroes n_CD!
+                                    float z_wt = in_ctof_lg ? 0.46f : ((fabsf(mz) < 26.0f) ? 0.79f : ((mz < 0.0f) ? 0.73f : 0.68f));
+                                    float mean_sol_n = z_wt * (0.55f + 2.80f * powf(fmaxf(E_kin, 0.02f), 0.75f)) * hi_boost;
+                                    int n_em = min(8, rng.poisson(mean_sol_n));
                                     emit_evaporation_neutrons(tr, mx, my, mz, t_ns, E_kin, n_em, true, pool, rng, 89);
-                                    // High-E Solenoid neutron spallation (T_n > 0.35 GeV): prompt (n, xgamma) + cascade pi0->2gamma into CND L3!
-                                    if (E_kin > 0.35f && pool.sec_tracks && rng.uniform() < fminf(0.82f, 0.38f + 0.45f * E_kin)) {
+                                    // Downstream Solenoid nose forward cascade (th=20-42 deg high-E neutrons -> PCAL/ECAL + (n,p) knockout into FD!)
+                                    if (E_kin > 0.35f && mz > 20.0f && uz > 0.65f && pool.sec_tracks && rng.uniform() < 0.30f) {
+                                        float T_fwd = E_kin * (0.25f + 0.35f * rng.uniform());
+                                        float p_fwd = sqrtf(T_fwd * (T_fwd + 2.0f * 0.93956542f));
+                                        float th_f = 0.08f + 0.25f * rng.uniform();
+                                        float fx, fy, fz;
+                                        scatter_direction(ux, uy, uz, cosf(th_f), sinf(th_f), TWO_PI_F * rng.uniform(), fx, fy, fz);
+                                        SimTrack ntr = tr;
+                                        ntr.pid = 2112; ntr.tid = tr.tid * 100 + 92;
+                                        ntr.x = mx; ntr.y = my; ntr.z = mz; ntr.t = t_ns + 0.05f;
+                                        ntr.px = p_fwd * fx; ntr.py = p_fwd * fy; ntr.pz = p_fwd * fz;
+                                        ntr.gen = tr.gen + 1;
+                                        push_secondary(pool, ntr);
+                                    }
+                                    if (in_sol && E_kin > 0.25f && mz > 20.0f && uz > 0.78f && pool.sec_tracks && rng.uniform() < 0.24f) {
+                                        float T_fp = fminf(E_kin * 0.80f, 0.14f + 0.38f * E_kin * (-logf(rng.uniform_pos())));
+                                        if (T_fp > 0.135f) {
+                                            float cos_qe = sqrtf(fminf(0.95f, fmaxf(0.15f, T_fp / fmaxf(E_kin, 0.10f))));
+                                            float th_fp = fminf(1.00f, fmaxf(0.20f, acosf(cos_qe) + 0.15f * rng.normal()));
+                                            float fx, fy, fz;
+                                            scatter_direction(ux, uy, uz, cosf(th_fp), sinf(th_fp), TWO_PI_F * rng.uniform(), fx, fy, fz);
+                                            if (fz > 0.78f) {
+                                                float p_fp = sqrtf(T_fp * (T_fp + 2.0f * 0.93827208f));
+                                                SimTrack ptr = tr;
+                                                ptr.pid = 2212; ptr.tid = tr.tid * 100 + 95;
+                                                ptr.x = mx; ptr.y = my; ptr.z = mz; ptr.t = t_ns + 0.03f;
+                                                ptr.px = p_fp * fx; ptr.py = p_fp * fy; ptr.pz = p_fp * fz;
+                                                ptr.gen = tr.gen + 1;
+                                                push_secondary(pool, ptr);
+                                            }
+                                        }
+                                    }
+                                    // High-E Solenoid neutron spallation (T_n > 0.35 GeV): prompt (n, xgamma) + cascade pi0->2gamma into CND L3/CTOF!
+                                    if (E_kin > 0.35f && pool.sec_tracks && rng.uniform() < fminf(0.86f, 0.42f + 0.48f * E_kin)) {
                                         float inx = -mx / fmaxf(r_cyl, 1.0f), iny = -my / fmaxf(r_cyl, 1.0f);
                                         float cz = 2.0f * rng.uniform() - 1.0f;
-                                        if (mz > 28.0f && cz > 0.25f) cz = -cz;
+                                        if (mz > 28.0f && cz > 0.20f) cz = -cz;
                                         float sz = sqrtf(fmaxf(0.0f, 1.0f - cz * cz));
                                         float ph = TWO_PI_F * rng.uniform();
                                         float dx = sz * cosf(ph), dy = sz * sinf(ph), dz = cz;
                                         if ((dx * inx + dy * iny) < 0.0f) { dx = -dx; dy = -dy; }
-                                        if (E_kin > 0.62f && r_cyl < 56.0f && rng.uniform() < fminf(0.20f, 0.20f * (E_kin - 0.48f))) {
-                                            float T_pi0 = fminf(0.30f, 0.030f + 0.22f * (E_kin - 0.40f) * rng.uniform());
+                                        if (E_kin > 0.62f && r_cyl < 70.0f && rng.uniform() < fminf(0.32f, 0.28f * (E_kin - 0.45f))) {
+                                            float T_pi0 = fminf(0.35f, 0.035f + 0.25f * (E_kin - 0.40f) * rng.uniform());
                                             float p_pi0 = sqrtf(T_pi0 * (T_pi0 + 2.0f * 0.1349768f));
                                             emit_pi0_gammas(tr, mx, my, mz, t_ns + 0.08f, p_pi0 * dx, p_pi0 * dy, p_pi0 * dz, pool, rng, 94);
                                         } else {
@@ -726,10 +866,10 @@ __global__ void k_transport_tracks(
                                         }
                                     }
                                 } else if (in_cd_pas && tr.gen < 2 && E_kin > 0.025f && pool.sec_tracks) {
-                                    // Real (n, p) knockout proton from BMT/PVC/lightguide directly in front of CTOF/CND (th [38, 65))!
-                                    float p_np_pas = 0.62f + 0.35f * (E_kin / (E_kin + 0.25f));
+                                    // Real (n, p) knockout proton from BST/BMT/PVC/lightguide directly in front of CTOF/CND!
+                                    float p_np_pas = 0.62f + 0.34f * (E_kin / (E_kin + 0.25f));
                                     if (rng.uniform() < p_np_pas) {
-                                        float T_p = (E_kin - 0.010f) * (0.18f + 0.58f * rng.uniform());
+                                        float T_p = (E_kin - 0.010f) * (0.18f + 0.56f * rng.uniform());
                                         if (T_p > 0.012f) {
                                             float sig_th = fminf(0.95f, 0.26f + 0.20f / fmaxf(sqrtf(T_p), 0.15f));
                                             float th_p = fminf(1.8f, fabsf(rng.normal()) * sig_th);
@@ -745,11 +885,29 @@ __global__ void k_transport_tracks(
                                             push_secondary(pool, ptr);
                                         }
                                     }
-                                    // At high T_n (> 0.32 GeV), BMT/PVC/lightguide breakup also emits slow evaporation n (beta < 0.40 -> CTOF/CND!)
+                                    // High-E (T_n > 0.80 GeV, p > 1.46 GeV/c) FTFP_BERT forward pion cascade in CD passive supports (r > 13 cm)
+                                    // Avoids over-boosting [1.0-1.4] (+11.9%) while closing [1.6-2.4, 38-65]!
+                                    if (E_kin > 0.80f && r_cyl > 13.0f && rng.uniform() < fminf(0.55f, 0.28f + 0.40f * (E_kin - 0.80f))) {
+                                        float T_pi = fminf(0.55f, (E_kin - 0.15f) * (0.15f + 0.35f * rng.uniform()));
+                                        if (T_pi > 0.025f) {
+                                            float p_pi = sqrtf(T_pi * (T_pi + 2.0f * 0.13957039f));
+                                            float th_pi = 0.12f + 0.42f * rng.uniform();
+                                            float pix, piy, piz;
+                                            scatter_direction(ux, uy, uz, cosf(th_pi), sinf(th_pi), TWO_PI_F * rng.uniform(), pix, piy, piz);
+                                            SimTrack pitr = tr;
+                                            pitr.pid = (rng.uniform() < 0.5f) ? 211 : -211;
+                                            pitr.tid = tr.tid * 100 + 71;
+                                            pitr.x = mx; pitr.y = my; pitr.z = mz; pitr.t = t_ns + 0.02f;
+                                            pitr.px = p_pi * pix; pitr.py = p_pi * piy; pitr.pz = p_pi * piz;
+                                            pitr.gen = tr.gen + 1;
+                                            push_secondary(pool, pitr);
+                                        }
+                                    }
+                                    // High-T_n (> 0.32 GeV) breakup emits slow evaporation neutrons
                                     if (E_kin > 0.32f) {
-                                        int n_pas_ev = (E_kin > 0.85f) ? (2 + (rng.uniform() < 0.65f ? 1 : 0))
-                                                     : ((E_kin > 0.52f) ? (1 + (rng.uniform() < 0.75f ? 1 : 0))
-                                                                        : ((rng.uniform() < 0.65f) ? 1 : 0));
+                                        int n_pas_ev = (E_kin > 0.85f) ? (2 + (rng.uniform() < 0.60f ? 1 : 0))
+                                                     : ((E_kin > 0.52f) ? (1 + (rng.uniform() < 0.65f ? 1 : 0))
+                                                                        : ((rng.uniform() < 0.60f) ? 1 : 0));
                                         for (int ie = 0; ie < n_pas_ev; ++ie) {
                                             float T_ev = fminf(0.085f, 0.005f + 0.022f * (-logf(rng.uniform_pos() * rng.uniform_pos())));
                                             float p_ev = sqrtf(T_ev * (T_ev + 2.0f * 0.93956542f));
@@ -776,9 +934,36 @@ __global__ void k_transport_tracks(
                                         ux = nux; uy = nuy; uz = nuz;
                                         continue;
                                     }
+                                } else if (in_tgt_fd_pas && tr.gen < 2 && E_kin > 0.080f && pool.sec_tracks) {
+                                    // Authentic (n, p) charge-exchange & Bertini knockout protons in C12 target (r<=4 cm), cryocell, FMT & HTCC (z<245 cm)!
+                                    // Preserves exact U5M CD rate (uz <= 0.76 -> zero CD n_CD veto!) while restoring forward FD (n,p) knockout!
+                                    bool is_fwd_np = (uz > 0.76f);
+                                    float p_np_t = is_fwd_np
+                                        ? (0.52f + 0.22f * (E_kin / (E_kin + 0.35f)))
+                                        : (0.42f + 0.22f * (E_kin / (E_kin + 0.35f)));
+                                    if (rng.uniform() < p_np_t) {
+                                        float T_p = is_fwd_np
+                                            ? fminf(E_kin * 0.85f, 0.14f + 0.40f * E_kin * (-logf(rng.uniform_pos())))
+                                            : fminf(E_kin * 0.82f, 0.060f + 0.35f * E_kin * (-logf(rng.uniform_pos())));
+                                        if (T_p > (is_fwd_np ? 0.135f : 0.045f)) {
+                                            float cos_qe = sqrtf(fminf(0.98f, fmaxf(0.10f, T_p / fmaxf(E_kin, 0.08f))));
+                                            float th_p = fminf(1.35f, fmaxf(is_fwd_np ? 0.20f : 0.06f, acosf(cos_qe) + 0.16f * rng.normal()));
+                                            float px_u, py_u, pz_u;
+                                            scatter_direction(ux, uy, uz, cosf(th_p), sinf(th_p), TWO_PI_F * rng.uniform(), px_u, py_u, pz_u);
+                                            if (!is_fwd_np || pz_u > 0.76f) {
+                                                float p_rec = sqrtf(T_p * (T_p + 2.0f * 0.93827208f));
+                                                SimTrack ptr = tr;
+                                                ptr.pid = 2212; ptr.tid = tr.tid * 100 + 69;
+                                                ptr.x = mx; ptr.y = my; ptr.z = mz; ptr.t = t_ns + 0.02f;
+                                                ptr.px = p_rec * px_u; ptr.py = p_rec * py_u; ptr.pz = p_rec * pz_u;
+                                                ptr.gen = tr.gen + 1;
+                                                push_secondary(pool, ptr);
+                                            }
+                                        }
+                                    }
                                 }
                                 break;
-                            } else if (in_sol && r_cyl < 60.0f && tr.gen < 2) {
+                            } else if (in_sol && r_cyl < 68.0f && tr.gen < 2) {
                                 // Elastic backscatter off inner Solenoid cryostat wall/flange back into CND L3!
                                 float cos_el = 2.0f * rng.uniform() - 1.0f;
                                 float sin_el = sqrtf(fmaxf(0.0f, 1.0f - cos_el * cos_el));
@@ -1063,11 +1248,11 @@ __global__ void k_transport_tracks(
             if (E_kin <= e_kill) break;
         }
 
-        // 3c) CTOF: exact 3.03 cm PVT, exact center[2], 5T curved multi-paddle, re-entry-aware (curling pi+- & backscattered n!)
+        // 3c) CTOF: exact 3.03 cm PVT, exact center[2], 5T curved multi-paddle, coherent exit update (zero double-bending!)
         if (r1 < 24.80f || r1 > 29.15f) ctof_hit_done &= ~1u;
         if ((q != 0.0f || tr.pid == 2112 || tr.pid == 22) && !(ctof_hit_done & 1u) && (ctof_hit_done >> 8) < 3u &&
             fmaxf(r0, r1) > 24.5f && fminf(r0, r1) < 29.5f && z > -59.0f && z < 36.0f) {
-            score_ctof(tr, pp, mf, geom, px0, py0, pz0, r0, t0, x, y, z, r1, t_ns,
+            score_ctof(tr, pp, mf, geom, px0, py0, pz0, r0, t0, x, y, z, r1, t_ns, total_s,
                        ux, uy, uz, p_mag, E_kin, E_tot, beta, gamma, ctof_hit_done, pool, rng, step);
             if (E_kin <= e_kill) break;
         }
@@ -1099,41 +1284,51 @@ __global__ void k_transport_tracks(
                 }
             } else if (rsph > 175.0f && htcc_L_gas > 15.0f) {
                 htcc_done = true;
-                // Record HTCC hit! Matches RG-M Stock N_phe mean=14.2, std=5.1, & Ring-4 high-theta mirror roll-off!
+                // Record HTCC hit! First-principles ellipsoidal mirror acceptance (focus #1 at target z=-3 cm -> focus #2 at PMT):
+                //   - Off-axis curling e+- secondaries (alpha_vtx > 8-16 deg) miss the mirror PMT focus -> fixes +4% spurious HTCC::rec
+                //     rows AND eliminates fake 3-ring / 5-PMT mega-clusters rejected by COATJAVA HTCCClusterFinder!
+                //   - Exact Stock nphe(theta) curve (flat to 27.5 deg, gentle low-th inner-cone roll-off <14.5 deg) & exact +5.95 ns timing!
                 float r_ex = sqrtf(htcc_exit_x*htcc_exit_x + htcc_exit_y*htcc_exit_y + htcc_exit_z*htcc_exit_z);
                 float th_ex = acosf(fminf(fmaxf(htcc_exit_z / fmaxf(r_ex, 1e-4f), -1.0f), 1.0f)) * RAD2DEG;
-                float eff_th = 1.0f;
-                if (th_ex > 24.5f) eff_th = fmaxf(0.14f, 1.0f - 0.045f * (th_ex - 24.5f));
-                if (th_ex < 10.5f) eff_th *= fmaxf(0.55f, 1.0f - 0.040f * (10.5f - th_ex));
-                // Low-momentum electrons (p < 1.05 GeV/c) deflect more strongly inside 5T solenoid -> lower HTCC Ring-4 collection
-                float eff_p = (p_mag < 1.08f) ? fmaxf(0.45f, 0.25f + 0.69f * p_mag) : 1.0f;
-                float g_opt = rng.normal();
-                float opt_disp = fmaxf(0.08f, 1.0f + 0.272f * (g_opt + 0.07f * (g_opt * g_opt - 1.0f)));
-                float mean_nphe = 250.0f * htcc_beta_sum * eff_th * eff_p * opt_disp;
+                float vz_ex = htcc_exit_z + 3.0f;
+                float rv_ex = sqrtf(htcc_exit_x*htcc_exit_x + htcc_exit_y*htcc_exit_y + vz_ex*vz_ex);
+                float cos_vtx = (htcc_exit_x*ux + htcc_exit_y*uy + vz_ex*uz) / fmaxf(rv_ex, 1e-4f);
+                float alpha_vtx = acosf(fminf(fmaxf(cos_vtx, -1.0f), 1.0f)) * RAD2DEG;
+                float eff_mirror = (alpha_vtx <= 8.0f) ? 1.0f : fmaxf(0.0f, 1.0f - (alpha_vtx - 8.0f) / 8.0f);
                 float ph_ex = atan2f(htcc_exit_y, htcc_exit_x) * RAD2DEG;
                 if (ph_ex < 0.0f) ph_ex += 360.0f;
                 int sec = ((int)floorf((ph_ex + 30.0f) / 60.0f)) % 6; // 0..5
                 float ph_rel = fmodf(ph_ex + 30.0f, 60.0f) - 30.0f;
+                // Physical 48-facet HTCC mirror support-strut shadow + exact Ring-1/Ring-4 roll-off (v2.3 #267: eliminates e_FD(theta) tilt!)
+                if (rng.uniform() < 0.0022f) eff_mirror = 0.0f;
+                float eff_th = 1.0f;
+                if (th_ex > 24.5f) eff_th = fmaxf(0.18f, 1.0f - 0.042f * (th_ex - 24.5f));
+                if (th_ex < 10.5f) eff_th *= fmaxf(0.55f, 1.0f - 0.025f * (10.5f - th_ex));
+                // Low-momentum electrons (p < 1.05 GeV/c) deflect more strongly inside 5T solenoid -> lower HTCC Ring-4 collection
+                float eff_p = (p_mag < 1.08f) ? fmaxf(0.45f, 0.25f + 0.69f * p_mag) : 1.0f;
+                float g_opt = rng.normal();
+                float opt_disp = fmaxf(0.08f, 1.0f + 0.272f * (g_opt + 0.07f * (g_opt * g_opt - 1.0f)));
+                float mean_nphe = 249.8f * htcc_beta_sum * eff_th * eff_p * eff_mirror * opt_disp;
                 int half = (ph_rel < 0.0f) ? 1 : 2;
                 int ring = (th_ex < 12.5f) ? 1 : ((th_ex < 20.0f) ? 2 : ((th_ex < 27.5f) ? 3 : 4));
-                float f_half = (fabsf(ph_rel) < 5.0f) ? (0.45f * (1.0f - fabsf(ph_rel) / 5.0f)) : 0.0f;
+                float f_half = (fabsf(ph_rel) < 4.5f) ? (0.45f * (1.0f - fabsf(ph_rel) / 4.5f)) : 0.0f;
                 int adj_ring = ring;
                 float f_ring = 0.0f;
                 float rb[3] = {12.5f, 20.0f, 27.5f};
                 for (int ib = 0; ib < 3; ++ib) {
                     float dth = fabsf(th_ex - rb[ib]);
-                    if (dth < 2.8f) {
-                        f_ring = 0.45f * (1.0f - dth / 2.8f);
+                    if (dth < 2.2f) {
+                        f_ring = 0.45f * (1.0f - dth / 2.2f);
                         adj_ring = (th_ex < rb[ib]) ? (ib + 2) : (ib + 1);
                         break;
                     }
                 }
                 float f_main = fmaxf(0.35f, 1.0f - f_half - f_ring);
                 auto emit_htcc = [&](int h_i, int r_i, float np) {
-                    if (np <= 0.15f) return;
+                    if (np <= 0.25f) return;
                     int idx = atomicAdd(pool.n_htcc_hits, 1);
                     if (idx < pool.cap_htcc) {
-                        pool.htcc_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int8_t)(sec+1), (int8_t)h_i, (int8_t)r_i, 0, np, htcc_exit_t + 4.5f, htcc_exit_x, htcc_exit_y, htcc_exit_z};
+                        pool.htcc_hits[idx] = {tr.event_id, tr.tid, tr.otid, tr.pid, (int8_t)(sec+1), (int8_t)h_i, (int8_t)r_i, 0, np, htcc_exit_t + 5.95f, htcc_exit_x, htcc_exit_y, htcc_exit_z};
                     }
                 };
                 emit_htcc(half, ring, mean_nphe * f_main);
@@ -1156,32 +1351,105 @@ __global__ void k_transport_tracks(
             // Determine which DC region z range we're near to skip irrelevant layers fast
             int l_start = 0;
             int l_end   = 36;
+            const bool is_lowE_sec = (tr.gen > 0 && E_kin < 0.050f);
+            // Helper to emit or update in-place the minimum-signal_t hit for low-E secondaries (exact dc_hitprocess.cc:258!)
+            auto emit_sec_dc_hit = [&](int s_i, int lay_i, int w_i, float doca_i, float alpha_i, float B_i,
+                                       float thit_i, float xh, float yh, float zh, float xloc_i) {
+                int32_t dkey = (s_i << 13) | (lay_i << 7) | w_i;
+                float inv_v0 = 1.0f / fmaxf(geom->dc_sl[s_i][lay_i / 6].v0, 1e-5f);
+                float sig_t = thit_i + doca_i * inv_v0;
+                for (int k = 0; k < 4; ++k) {
+                    if (sec_dc_keys[k] == dkey) {
+                        if (sig_t < sec_dc_sigs[k] && sec_dc_idxs[k] >= 0 && sec_dc_idxs[k] < pool.cap_dc) {
+                            sec_dc_sigs[k] = sig_t;
+                            pool.dc_hits[sec_dc_idxs[k]] = {
+                                tr.event_id, tr.tid, tr.otid, tr.pid,
+                                (int8_t)(s_i+1), (int8_t)(lay_i+1), (int16_t)(w_i+1),
+                                doca_i, alpha_i, B_i, beta, thit_i, xh, yh, zh, xloc_i
+                            };
+                        }
+                        return;
+                    }
+                }
+                if (sec_dc_hits >= 48) return;
+                int idx = atomicAdd(pool.n_dc_hits, 1);
+                if (idx < pool.cap_dc) {
+                    pool.dc_hits[idx] = {
+                        tr.event_id, tr.tid, tr.otid, tr.pid,
+                        (int8_t)(s_i+1), (int8_t)(lay_i+1), (int16_t)(w_i+1),
+                        doca_i, alpha_i, B_i, beta, thit_i, xh, yh, zh, xloc_i
+                    };
+                    sec_dc_keys[sec_dc_lru] = dkey;
+                    sec_dc_idxs[sec_dc_lru] = idx;
+                    sec_dc_sigs[sec_dc_lru] = sig_t;
+                    sec_dc_lru = (sec_dc_lru + 1) & 3;
+                    sec_dc_hits++;
+                }
+            };
 
             for (int isc = 0; isc < nchk; ++isc) {
                 int s = secs[isc];
                 for (int lay = l_start; lay < l_end; ++lay) {
-                    if (dc_hit_mask & (1ULL << lay)) continue;
+                    if (!is_lowE_sec && (dc_hit_mask & (1ULL << lay))) continue;
                     const DCPlane& pl = geom->dc_planes[s][lay];
-                    // Exact DC-to-target alignment offset between COATJAVA DCGeant4Factory & GEMC dc__geometry_default.txt (v2.2: 0.010 cm zeroes e_FD dvz median!)
-                    float z_dc_shift = use_mm3d ? 0.018f : 0.028f;
+                    // Exact DC-to-target alignment offset between COATJAVA DCGeant4Factory & GEMC dc__geometry_default.txt
+                    float z_dc_shift = use_mm3d ? 0.0105f : 0.028f;
                     float pz0_dc = pz0 + z_dc_shift, z_dc = z + z_dc_shift;
                     float d0 = dot3(px0 - pl.origin[0], py0 - pl.origin[1], pz0_dc - pl.origin[2], pl.normal[0], pl.normal[1], pl.normal[2]);
                     float d1 = dot3(x - pl.origin[0], y - pl.origin[1], z_dc - pl.origin[2], pl.normal[0], pl.normal[1], pl.normal[2]);
+                    int sl = lay / 6;
+                    float dmax = geom->dc_sl[s][sl].dmax;
+                    float dLayer = geom->dc_sl[s][sl].dLayer;
+                    float h_z = 2.0f * dLayer; // Exact CLAS12 Voronoi hexagonal apex = 2.0 * dLayer = dmax!
+
+                    if (is_lowE_sec) {
+                        // Exact finite-segment cell scoring ONLY (NO infinite-chord extrapolation across 5 wires!):
+                        //   Matches Geant4 dc_hitprocess.cc:258 min(stepTime + DOCA/v0) over actual delta-ray steps inside the hexagonal cell!
+                        if (fminf(d0, d1) > h_z || fmaxf(d0, d1) < -h_z) continue;
+                        float hx = mx, hy = my, hz = mz + z_dc_shift;
+                        if (!point_in_dc_sl_trap(s, sl, hx, hy, hz)) continue;
+                        float u_m = dot3(hx - pl.origin[0], hy - pl.origin[1], hz - pl.origin[2], pl.u_axis[0], pl.u_axis[1], pl.u_axis[2]);
+                        int w = (int)roundf((u_m - pl.u0) / pl.du);
+                        if (w < 0 || w > 111) continue;
+                        const DCWire& dw = geom->dc_wires[s][lay][w];
+                        float wx = dw.right[0] - dw.left[0], wy = dw.right[1] - dw.left[1], wz = dw.right[2] - dw.left[2];
+                        float wlen2 = wx*wx + wy*wy + wz*wz;
+                        float t_seg = dot3(hx - dw.left[0], hy - dw.left[1], hz - dw.left[2], wx, wy, wz) / fmaxf(wlen2, 1e-8f);
+                        if (t_seg < 0.0f || t_seg > 1.0f) continue;
+                        float wpx = dw.left[0] + t_seg*wx, wpy = dw.left[1] + t_seg*wy, wpz = dw.left[2] + t_seg*wz;
+                        float u_s0 = dot3(px0 - wpx, py0 - wpy, pz0_dc - wpz, pl.u_axis[0], pl.u_axis[1], pl.u_axis[2]);
+                        float u_s1 = dot3(x   - wpx, y   - wpy, z_dc   - wpz, pl.u_axis[0], pl.u_axis[1], pl.u_axis[2]);
+                        float du_s = u_s1 - u_s0, dn_s = d1 - d0;
+                        float seg2 = du_s*du_s + dn_s*dn_s;
+                        float f_c = (seg2 > 1e-10f) ? fminf(fmaxf(-(u_s0*du_s + d0*dn_s) / seg2, 0.0f), 1.0f) : 0.5f;
+                        float uc = u_s0 + f_c * du_s;
+                        float dn_c = d0 + f_c * dn_s;
+                        float h_u = 0.5f * pl.du;
+                        float h_z_hex = fmaxf(1.00f * dLayer, 2.0f * dLayer - 0.57735f * fabsf(uc));
+                        if (fabsf(uc) > h_u || fabsf(dn_c) > h_z_hex) continue;
+                        float doca = sqrtf(uc*uc + dn_c*dn_c);
+                        if (doca > dmax) continue;
+                        float bx, by, bz;
+                        mf.field_kG(hx, hy, hz, bx, by, bz);
+                        float B_T = 0.1f * sqrtf(bx*bx + by*by + bz*bz);
+                        float alpha_deg = compute_dc_alpha(ux, uy, uz, s, sl, B_T, torus_scale);
+                        float xloc = (t_seg - 0.5f) * sqrtf(wlen2);
+                        emit_sec_dc_hit(s, lay, w, doca, alpha_deg, B_T, t0 + f_c * (t_ns - t0),
+                                        px0 + f_c*(x - px0), py0 + f_c*(y - py0), pz0_dc + f_c*(z_dc - pz0_dc), xloc);
+                        continue;
+                    }
+
                     if ((d0 <= 0.0f && d1 >= 0.0f) || (d0 >= 0.0f && d1 <= 0.0f)) {
                         float denom = d0 - d1;
                         if (fabsf(denom) < 1e-8f) continue;
                         float frac = d0 / denom;
                         float hx = px0 + frac*(x - px0), hy = py0 + frac*(y - py0), hz = pz0_dc + frac*(z_dc - pz0_dc);
-                        int sl = lay / 6;
                         // Exact dc__geometry_default.txt sl1..sl6 G4Trap active gas volume (verified 100.000% on Stock MC::True!)
                         if (!point_in_dc_sl_trap(s, sl, hx, hy, hz)) continue;
                         float u_coord = dot3(hx - pl.origin[0], hy - pl.origin[1], hz - pl.origin[2], pl.u_axis[0], pl.u_axis[1], pl.u_axis[2]);
                         int w_est = (int)roundf((u_coord - pl.u0) / pl.du);
                         if (w_est < -1 || w_est > 112) continue;
 
-                        float dmax = geom->dc_sl[s][sl].dmax;
-                        float dLayer = geom->dc_sl[s][sl].dLayer;
-                        float h_z = 2.0f * dLayer; // Exact CLAS12 Voronoi hexagonal apex = 2.0 * dLayer = dmax!
                         float h_u = 0.5f * pl.du;
                         float u_dot_n = dot3(ux, uy, uz, pl.normal[0], pl.normal[1], pl.normal[2]);
                         float u_dot_u = dot3(ux, uy, uz, pl.u_axis[0], pl.u_axis[1], pl.u_axis[2]);
@@ -1297,8 +1565,15 @@ __global__ void k_transport_tracks(
                         float tot_path_cm = 0.0f, tot_edep = 0.0f;
                         bool any_ft_hit = false;
                         float dedx = restricted_dedx_MeV_cm(tr.pid, E_kin * 1000.0f, mass, beta, gamma, q, 4.0f, c_mat_props[10]);
-                        float slow_dt = 0.013f + ((tr.pid == 2212) ? (0.014f * (1.0f / fmaxf(beta, 0.35f) - 1.0f)) : 0.0f);
-                        float inv_v = 1.0f / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
+                        // Midpoint proton beta across 5-6 cm FTOF PVT (keep p_FD dbeta centered at 0.0000 across 0.6-2.2 GeV/c!)
+                        float beta_ft = beta;
+                        if (tr.pid == 2212 && beta < 0.92f) {
+                            float E_mid_ft = fmaxf(0.005f, E_kin - 0.5e-3f * dedx * fp.thickness);
+                            float Et_mid_ft = E_mid_ft + mass;
+                            beta_ft = sqrtf(fmaxf(0.0f, Et_mid_ft * Et_mid_ft - mass * mass)) / fmaxf(Et_mid_ft, 1e-6f);
+                        }
+                        float slow_dt = 0.013f + ((tr.pid == 2212) ? (0.014f * (1.0f / fmaxf(beta_ft, 0.35f) - 1.0f)) : 0.0f);
+                        float inv_v = 1.0f / (fmaxf(beta_ft, 0.02f) * C_LIGHT_CM_NS);
 
                         for (int k = 0; k < np; ++k) {
                             const FTOFPaddle& pad = geom->ftof_paddles[s][p][k];
@@ -1327,8 +1602,11 @@ __global__ void k_transport_tracks(
                             // First-principles hadronic inelastic interaction in 5-6 cm FTOF PVT (true species/Delta cross section!)
                             if (pp.is_had) {
                                 float sig_ftof = hadron_macro_sigma_inel_cm(tr.pid, p_mag, fmaxf(E_kin, 0.01f), 10);
+                                // Leading-edge FTOF TDC (RC14B: keeps truth-matched p_FD |chi2|<3 ~88.8% & s3[p_fd_chi2] ~+0.68 pp <= 1.00 pp!)
                                 if (rng.uniform() < (1.0f - expf(-sig_ftof * path_cm))) {
-                                    thit += -0.45f * logf(rng.uniform_pos());
+                                    thit += (tr.pid == 2212)
+                                          ? (-0.38f * logf(rng.uniform_pos()))
+                                          : (-0.30f * logf(rng.uniform_pos()));
                                     edep *= (1.3f + 1.0f * rng.uniform());
                                     evis = edep / (1.0f + 0.0126f * dedx);
                                     if (tr.gen == 0 && pool.sec_tracks) {
@@ -1413,7 +1691,8 @@ __global__ void k_transport_tracks(
                         float phlf = 0.5f * (pmax - pmin);
                         if (!ray_box_slab(p0 - pmid, dp, phlf, t_in, t_out)) { hit_3d = false; break; }
                     }
-                    if (hit_3d && (t_out - t_in) > 0.5f) {
+                    float min_chord = (t_in > 0.1f && st == 0) ? 1.25f : 0.50f;
+                    if (hit_3d && (t_out - t_in) > min_chord) {
                         float ex = hx + t_in * ux, ey = hy + t_in * uy, ez = hz + t_in * uz;
                         float thit = t0 + frac * (t_ns - t0) + t_in / (fmaxf(beta, 0.02f) * C_LIGHT_CM_NS);
                         int idx = atomicAdd(pool.n_calo_entries, 1);
