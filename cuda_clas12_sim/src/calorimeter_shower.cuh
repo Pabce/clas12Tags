@@ -402,10 +402,12 @@ __global__ void k_calorimeter_showers(
     // Physical hadronic & photoneutron split-off neutral cluster in PCAL/ECin/ECout (>28 cm lateral offset -> zero e_sf/e_pcal impact!)
     // Matches Stock unmatched n_FD stack ratio (30% PCAL / 28% ECin / 42% ECout) & closes 1e1p0pi_with_n!
     if (ce.tid <= 50 && pp.charge != 0.0f && ((pp.is_had && ce.E_kin > 0.15f) || (pp.is_em && ce.E_kin > 0.50f))) {
-        float p_split = pp.is_had ? 0.45f : 0.110f;
+        float p_split = pp.is_had ? 0.45f : (0.006f + 0.014f * fminf(1.5f, ce.E_kin / 4.0f));
         if (rng.uniform() < p_split) {
             float u_st = rng.uniform();
-            int st_sp = (u_st < 0.30f) ? 0 : ((u_st < 0.58f) ? 1 : 2); // PCAL (30%), ECin (28%), ECout (42%)
+            int st_sp = pp.is_had
+                ? ((u_st < 0.30f) ? 0 : ((u_st < 0.58f) ? 1 : 2))  // had: PCAL (30%), ECin (28%), ECout (42%)
+                : ((u_st < 0.25f) ? 0 : ((u_st < 0.80f) ? 1 : 2)); // em:  PCAL (25%), ECin (55%), ECout (20%)
             if (st_sp < ce.start_stack) st_sp = ce.start_stack;
             const ECStackGeom& eg_sp = geom->ec_stacks[s][st_sp];
             float cos_sp = fmaxf(ux*eg_sp.normal[0] + uy*eg_sp.normal[1] + uz*eg_sp.normal[2], 0.25f);

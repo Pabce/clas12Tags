@@ -300,6 +300,9 @@ struct Clas12GpuSimulator::Impl {
     uint8_t *d_mat_outer = nullptr, *d_mat_inner = nullptr;
     MaterialGridDevice d_matgrid{};
     MaterialMap3DHost matmap3d{};
+    float tor_scale = -1.0f;
+    float sol_scale = -1.0f;
+    int target_mode = 0; // 0=C_L, 1=C_S, 2=Ar
     MagFieldHost mf{};
     size_t static_vram = 0;
 
@@ -603,9 +606,19 @@ bool Clas12GpuSimulator::init(const std::string& data_dir,
         }
     }
 
+    if (const char* et = getenv("CLAS12_TORUS_SCALE"))    { if (et[0]) impl_->tor_scale = (float)atof(et); }
+    if (const char* es = getenv("CLAS12_SOLENOID_SCALE")) { if (es[0]) impl_->sol_scale = (float)atof(es); }
+    if (const char* em = getenv("CLAS12_TARGET_MODE")) {
+        if (strcmp(em, "C_S") == 0 || strcmp(em, "CS") == 0) impl_->target_mode = 1;
+        else if (strcmp(em, "Ar") == 0 || strcmp(em, "AR") == 0 || strcmp(em, "Ar40") == 0) impl_->target_mode = 2;
+        else impl_->target_mode = 0;
+    }
+    fprintf(stderr, "[cuda-clas12-sim] Runtime config: torus=%.4f solenoid=%.4f target_mode=%d (%s)\n",
+            impl_->tor_scale, impl_->sol_scale, impl_->target_mode,
+            impl_->target_mode == 2 ? "Ar" : (impl_->target_mode == 1 ? "C_S" : "C_L"));
     impl_->mf.load(magfield_dir + "/Symm_solenoid_r601_phi1_z1201_13June2018.dat",
                    magfield_dir + "/Symm_torus_r2501_phi16_z251_24Apr2018.dat",
-                   -1.0f, -3.0f, -1.0f, 0.0f);
+                   impl_->sol_scale, -3.0f, impl_->tor_scale, 0.0f);
     impl_->mf.uploadToGPU();
 
     impl_->static_vram = sizeof(Clas12GeomCalib) + h_mat_outer.size() + h_mat_inner.size()
@@ -650,8 +663,8 @@ void Clas12GpuSimulator::simulateBatchToDevice(
     for (int e = 0; e < n_events; ++e) {
         d.h_arena.hb.batch.run[e] = 11;
         d.h_arena.hb.batch.event_num[e] = event_id_offset + e + 1;
-        d.h_arena.hb.batch.torus_scale[e] = -1.0f;
-        d.h_arena.hb.batch.solenoid_scale[e] = -1.0f;
+        d.h_arena.hb.batch.torus_scale[e] = d.tor_scale;
+        d.h_arena.hb.batch.solenoid_scale[e] = d.sol_scale;
         // Exact GEMC/5.14 RUN::rf phase matching TSIGNAL_NS=124.25 ns and CCDB rf_period=40.08 ns (rf_id=1 & 2)
         float vz0 = -3.0f;
         for (const auto& lp : events[e].parts) { if (lp.type == 1) { vz0 = lp.vz; break; } }
@@ -737,8 +750,9 @@ void Clas12GpuSimulator::simulateBatchToDevice(
         d.pool.n_sec_tracks = nxt_cnt;
         d.pool.cap_sec      = has_next ? d.cap_tracks_sec : 0;
         int blk = 128, grd = (cur_n + blk - 1) / blk;
+        float tor_sgn = (d.tor_scale > 0.0f) ? 1.0f : ((d.tor_scale < 0.0f) ? -1.0f : 0.0f);
         k_transport_tracks<<<grd, blk, 0, d.stream>>>(
-            cur_buf, cur_n, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ GEN_SEEDS[g], -1.0f);
+            cur_buf, cur_n, d.mf.dev, d.d_matgrid, d.matmap3d.dev, d.d_geom, d.pool, seed_base ^ GEN_SEEDS[g], tor_sgn, d.target_mode);
         if (!has_next) break;
         CUDA_CHECK(cudaMemcpyAsync(&d.h_counters_pinned[20 + g], nxt_cnt, 4, cudaMemcpyDeviceToHost, d.stream));
         CUDA_CHECK(cudaStreamSynchronize(d.stream));

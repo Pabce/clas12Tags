@@ -460,6 +460,18 @@ __device__ __forceinline__ float hadron_macro_sigma_el_matentry_cm(
     return (1.0f / me.lambda_I) * (sigma_hadron_A_el_mb(pid, p_GeV, A_nuc) / fmaxf(sig_ref, 1.0f));
 }
 
+__device__ __forceinline__ float sigma_nC_el_mb(float T_GeV) {
+    float T_MeV = fmaxf(T_GeV * 1000.0f, 0.4f);
+    if (T_MeV < 21.05f) {
+        // Smooth low-E n+12C elastic XS anchored to G4 1004.2 mb at T=21.05 MeV (p=0.20 GeV/c)
+        float s_lo = 1004.2f + 1050.0f / (1.0f + T_MeV / 4.2f);
+        float s_21 = 1004.2f + 1050.0f / (1.0f + 21.05f / 4.2f);
+        return s_lo * (1004.2f / s_21);
+    }
+    float p_n = sqrtf(fmaxf(0.0f, T_GeV * (T_GeV + 2.0f * 0.93956542f)));
+    return sigma_hadron_A_el_mb(2112, p_n, 12.01f);
+}
+
 // =========================================================================
 // 4. First-Principles Microscopic Neutron Interaction in PVT Scintillator
 //    (CTOF & CND): samples exact n+p elastic/inelastic vs n+C12 inelastic,
@@ -499,7 +511,42 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
     float Sig_tot     = Sig_np_el + Sig_np_inel + Sig_nC_inel;
 
     float p_int = 1.0f - expf(-Sig_tot * ds_cm);
-    if (rng.uniform() >= p_int) return false;
+    if (rng.uniform() >= p_int) {
+        // Independent low-E n + 12C elastic recoil (p < 0.255 GeV/c, tapered across T_n = 22-34 MeV):
+        // Zero probability theft from Channel A/B/C (CND preserved at all energies),
+        // zero effect above p = 0.255 GeV/c (no [0.25, 0.40) CTOF overshoot).
+        if (E_kin > 0.001f && E_kin < 0.034f) {
+            float w_lo = fminf(1.0f, fmaxf(0.0f, (0.034f - E_kin) / 0.012f));
+            float Sig_nC_el = nC_mb * sigma_nC_el_mb(E_kin) * w_lo;
+            float p_el = 1.0f - expf(-Sig_nC_el * ds_cm);
+            if (rng.uniform() < p_el) {
+                // Low-E S/P/D-wave n+12C angular distribution (softer than high-E Glauber 86.8*p^2)
+                float b_p2 = fmaxf(32.0f * p_mag * p_mag, 0.25f);
+                float max_e = 1.0f - expf(-2.0f * b_p2);
+                float u_omc = -logf(fmaxf(1e-6f, 1.0f - rng.uniform() * max_e)) / b_p2;
+                float cos_cm = 1.0f - u_omc;
+                float T_C12 = E_kin * (24.0f / 169.0f) * u_omc;
+                if (T_C12 > 0.00015f) {
+                    float ed_C = T_C12 * 1000.0f;
+                    local_heavy_edep_MeV += ed_C;
+                    local_heavy_evis_MeV += ed_C * 0.035f; // heavy-ion C12 Birks quenching in CND
+                }
+                float T_n_new = E_kin - T_C12;
+                if (T_n_new < 0.0004f) { E_kin = 0.0f; return true; }
+                float sin_cm = sqrtf(fmaxf(0.0f, 1.0f - cos_cm * cos_cm));
+                float c_num = (1.0f / 12.0f) + cos_cm;
+                float denom_l = sqrtf(fmaxf(1e-8f, c_num * c_num + sin_cm * sin_cm));
+                float cos_lab = c_num / denom_l;
+                float sin_lab = sin_cm / denom_l;
+                float nux, nuy, nuz;
+                scatter_direction(ux, uy, uz, cos_lab, sin_lab, TWO_PI_F * rng.uniform(), nux, nuy, nuz);
+                ux = nux; uy = nuy; uz = nuz;
+                E_kin = T_n_new; E_tot = E_kin + M_N;
+                p_mag = sqrtf(fmaxf(0.0f, E_tot * E_tot - M_N * M_N)); beta = p_mag / E_tot;
+            }
+        }
+        return false;
+    }
 
     float pick = rng.uniform() * Sig_tot;
 
@@ -655,7 +702,7 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
         return false;
 
     } else {
-        // ---- Channel C: n + C12 elastic + inelastic (Bertini intranuclear cascade + PreCompound + Evaporation) ----
+        // ---- Channel C: n + C12 inelastic (Bertini intranuclear cascade + PreCompound + Evaporation) ----
         // Real Geant4 FTFP_BERT on 12C:
         //   - ~45-60% of low/mid-E reactions are (n,2n)/(n,n'gamma)/(n,alpha) with NO energetic proton (heavily quenched alpha/C < 1 MeV vis!)
         //   - When a proton IS emitted, ~55% are pre-equilibrium/evaporation (3-18 MeV) and ~45% quasi-free knockout (10-55 MeV),
@@ -674,6 +721,11 @@ __device__ __forceinline__ bool interact_neutron_in_pvt(
             e_frag_MeV = fminf(E_avail * 1000.0f * 0.32f, 4.5f + e_hi * (-logf(rng.uniform_pos())));
             e_frag_MeV = fminf(e_frag_MeV, 42.0f);
             q_birks = 0.19f + 0.11f * rng.uniform();
+        } else if (E_kin > 0.008f && E_kin < 0.034f && rng.uniform() < 0.28f) {
+            // Low-E 12C(n, n' 3alpha / Be8) breakup (opens at T_n=7.9 MeV, p~0.12-0.25 GeV/c):
+            // unquenched in CTOF, strongly Birks-quenched in CND; zero effect for p >= 0.255 GeV/c.
+            e_frag_MeV = fminf(E_avail * 1000.0f * 0.45f, 1.5f + 5.0f * rng.uniform());
+            q_birks = 0.08f + 0.04f * rng.uniform();
         } else {
             e_frag_MeV = fminf(E_avail * 1000.0f * 0.15f, 1.0f + 5.5f * rng.uniform());
             q_birks = 0.13f + 0.06f * rng.uniform();
