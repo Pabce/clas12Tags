@@ -265,9 +265,18 @@ __device__ __forceinline__ void push_secondary(const RawBufferPool& pool, const 
 
 
 // =========================================================================
-// Exact CVMFS 5.14 target__geometry_rgm_fall2021_{C_S,Ar}.txt override
-// (target_mode: 0 = C_L from Oracle-2 v3 map, 1 = C_S, 2 = Ar)
-// Mother volume 'target' sits at z_lab = -3.0 cm.
+// Exact CVMFS 5.14 RG-M target geometry & material overrides (ALL 10 targets)
+//   0 = C_L  (Oracle-2 v3 map untouched, zero-cost fast path)
+//   1 = C_S  (short cryocell, C on beam / Sn at -55 deg)
+//   2 = Ar   (short cryocell, liquid Ar + C/Sn at +-27.5 deg + 30um Al windows)
+//   3 = Sn_L (short cryocell empty + Sn on beam / C at +55 deg + 30um Al windows)
+//   4 = Cx4  (no scattering chamber! 4x 0.5mm C on beam / 4x Sn at -55 deg)
+//   5 = Snx4 (no scattering chamber! 4x 0.5mm Sn on beam / 4x C at +55 deg)
+//   6 = Ca   (2mm Ca + Rohacell holders + Kapton cell/caps + 30um Al windows)
+//   7 = H    (5cm LH2 cryocell + Kapton wall/endcap/base + 30/30/15um Al windows)
+//   8 = D    (5cm LD2 cryocell + Kapton wall/endcap/base + 30/30/15um Al windows)
+//   9 = He   (5cm lHe cryocell + Kapton wall/endcap/base + 30/30/15um Al windows)
+// Mother volume 'target' sits at z_lab = -3.0 cm (z_lab = z_local - 3.0 cm).
 // =========================================================================
 __device__ __constant__ clas12_matmap::MatEntry c_lar_mat_entry = {
     "lAr_target",
@@ -275,6 +284,39 @@ __device__ __constant__ clas12_matmap::MatEntry c_lar_mat_entry = {
     18.000f, 39.948f, 0.450586f, 188.0f,
     2.104f, 8.70f,
     5.2146f, 0.20f, 3.00f, 0.1956f, 3.00f,
+    clas12_matmap::VC_TARGET, 0, 0, 0
+};
+__device__ __constant__ clas12_matmap::MatEntry c_lh2_mat_entry = {
+    "G4_lH2",
+    0.07080f, 890.4f, 735.6f,
+    1.000f, 1.00794f, 0.99212f, 21.8f,
+    0.2856f, 0.805f,
+    3.2632f, 0.4759f, 1.9215f, 0.13483f, 5.6249f,
+    clas12_matmap::VC_TARGET, 0, 0, 0
+};
+// Standard CLAS12/PDG LD2 density 0.1638 g/cm^3 (verified against GEMC 5.14 2GeV_D log in Step 2C!)
+__device__ __constant__ clas12_matmap::MatEntry c_ld2_mat_entry = {
+    "LD2",
+    0.1638f, 769.1f, 445.0f,
+    1.000f, 2.01410f, 0.49650f, 21.8f,
+    0.3304f, 0.931f,
+    3.2632f, 0.4759f, 1.9215f, 0.13483f, 5.6249f,
+    clas12_matmap::VC_TARGET, 0, 0, 0
+};
+__device__ __constant__ clas12_matmap::MatEntry c_lhe_mat_entry = {
+    "lHeTarget",
+    0.1250f, 754.6f, 567.8f,
+    2.000f, 4.00260f, 0.49968f, 41.8f,
+    0.2421f, 0.642f,
+    4.7371f, 0.4601f, 2.2017f, 0.13443f, 5.8347f,
+    clas12_matmap::VC_TARGET, 0, 0, 0
+};
+__device__ __constant__ clas12_matmap::MatEntry c_ca_mat_entry = {
+    "G4_Ca",
+    1.550f, 10.42f, 83.3f,
+    20.000f, 40.078f, 0.49903f, 191.0f,
+    2.565f, 6.12f,
+    5.0398f, 0.0492f, 3.0549f, 0.15580f, 3.0745f,
     clas12_matmap::VC_TARGET, 0, 0, 0
 };
 
@@ -297,12 +339,9 @@ __device__ __forceinline__ bool target_pt_in_pole(
     float cos_t, float sin_t,
     float r_in, float r_out, float hl)
 {
-    // Tube axis originally along z, rotated Rx(90 deg) -> along y, then Rz(angle) -> (-sin, cos, 0)
-    // Verify against C_S: Carbon_flag_pole at (0, -1.5925, -2.1515), Tin at (-1.1288, -2.1801, -2.1515) (rot 90, +55, 0)
     float dz = mz - cz;
     if (fabsf(dz) > r_out) return false;
     float dx = mx - cx, dy = my - cy;
-    // axis u = (sin_t, cos_t, 0)
     float s = dx * sin_t + dy * cos_t;
     if (fabsf(s) > hl) return false;
     float p = dx * cos_t - dy * sin_t;
@@ -311,9 +350,6 @@ __device__ __forceinline__ bool target_pt_in_pole(
 }
 
 __device__ __forceinline__ float target_lar_rmax(float z_lab) {
-    // lAr_target_cell polycone: mother z=-3.0 cm
-    // z_local = [-2.737, -2.547, -2.500, -2.350, -2.263] cm
-    // r_out   = [ 0.200,  0.745,  0.7425, 0.450,  0.150] cm
     static constexpr float Z[5] = {-5.737f, -5.547f, -5.500f, -5.350f, -5.263f};
     static constexpr float R[5] = { 0.200f,  0.745f,  0.7425f, 0.450f,  0.150f};
     if (z_lab < Z[0] || z_lab > Z[4]) return -1.0f;
@@ -326,30 +362,142 @@ __device__ __forceinline__ float target_lar_rmax(float z_lab) {
     return R[4];
 }
 
+__device__ __forceinline__ float target_5cm_rmax(float z_lab) {
+    // Polycone z_local=[-24.2, -21.2, 22.5, 23.5, 24.5] mm shifted by -3.0 cm
+    static constexpr float Z[5] = {-5.42f, -5.12f, -0.75f, -0.65f, -0.55f};
+    static constexpr float R[5] = { 0.25f,  1.03f,  0.73f,  0.50f,  0.25f};
+    if (z_lab < Z[0] || z_lab > Z[4]) return -1.0f;
+    for (int i = 0; i < 4; ++i) {
+        if (z_lab <= Z[i + 1]) {
+            float f = (z_lab - Z[i]) / (Z[i + 1] - Z[i]);
+            return R[i] + f * (R[i + 1] - R[i]);
+        }
+    }
+    return R[4];
+}
+
+__device__ __noinline__ void target_exact_crossing(
+    int target_mode,
+    float px0, float py0, float pz0,
+    float x, float y, float z,
+    float mx, float my, float mz,
+    float r0, float r1, float ux, float uy, float uz,
+    int& ov_code, uint8_t& mm_id,
+    float& fill_X0, float& fill_dE, float& fill_lam,
+    float& ds_win_override)
+{
+    auto hit_z_r = [&](float zw, float rmax_w) -> bool {
+        if ((pz0 <= zw && z > zw) || (pz0 >= zw && z < zw)) {
+            float f = (zw - pz0) / (z - pz0);
+            float wx = px0 + f * (x - px0), wy = py0 + f * (y - py0);
+            return (wx * wx + wy * wy) <= rmax_w * rmax_w;
+        }
+        return false;
+    };
+    if ((target_mode == 2 || target_mode == 3) && fabsf(uz) > 0.05f) {
+        if (hit_z_r(-5.7485f, 0.295f) || hit_z_r(-5.2515f, 0.500f)) {
+            mm_id = 56; ov_code = 2; fill_X0 = fill_dE = fill_lam = 1.0f;
+            ds_win_override = 0.003f / fmaxf(fabsf(uz), 0.1f);
+        }
+    } else if (target_mode == 4 || target_mode == 5) {
+        static constexpr float ZF[4] = {-4.875f, -3.625f, -2.375f, -1.125f};
+        float dx = x - px0, dy = y - py0, dz = z - pz0;
+        float step_len = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (step_len > 0.0f) {
+            auto clip_slab = [](float p0, float d, float lo, float hi, float& t0, float& t1) -> bool {
+                if (fabsf(d) < 1e-12f) return (p0 >= lo && p0 <= hi);
+                float inv = 1.0f / d;
+                float a = (lo - p0) * inv;
+                float b = (hi - p0) * inv;
+                if (a > b) { float tmp = a; a = b; b = tmp; }
+                if (a > t0) t0 = a;
+                if (b < t1) t1 = b;
+                return t1 > t0;
+            };
+            for (int kf = 0; kf < 4; ++kf) {
+                float t0 = 0.0f, t1 = 1.0f;
+                if (clip_slab(px0, dx, -0.2397f, 0.2397f, t0, t1) &&
+                    clip_slab(py0, dy, -0.455f,  0.455f,  t0, t1) &&
+                    clip_slab(pz0, dz, ZF[kf] - 0.025f, ZF[kf] + 0.025f, t0, t1)) {
+                    ov_code = (target_mode == 5) ? 4 : 3;
+                    mm_id = (target_mode == 5) ? 58 : 57;
+                    fill_X0 = fill_dE = fill_lam = 1.0f;
+                    ds_win_override = (t1 - t0) * step_len;
+                    break;
+                }
+            }
+        }
+    } else if (target_mode == 6) {
+        if (fabsf(uz) > 0.05f && (hit_z_r(-6.9735f, 0.753f) || hit_z_r(11.9125f, 0.659f))) {
+            mm_id = 56; ov_code = 2; fill_X0 = fill_dE = fill_lam = 1.0f;
+            ds_win_override = 0.003f / fmaxf(fabsf(uz), 0.1f);
+        } else if (mz >= -9.025f && mz <= 11.485f &&
+                   ((r0 <= 1.39375f && r1 > 1.39375f) || (r0 >= 1.39375f && r1 < 1.39375f))) {
+            mm_id = 59; ov_code = 10; fill_X0 = fill_dE = fill_lam = 1.0f;
+            float ur = sqrtf(fmaxf(ux * ux + uy * uy, 1e-6f));
+            ds_win_override = 0.0125f / fmaxf(ur, 0.15f);
+        }
+    } else if (target_mode >= 7 && target_mode <= 9) {
+        if (fabsf(uz) > 0.05f) {
+            if (hit_z_r(-5.50f, 0.49f) || hit_z_r(-0.50f, 0.50f)) {
+                mm_id = 56; ov_code = 2; fill_X0 = fill_dE = fill_lam = 1.0f;
+                ds_win_override = 0.003f / fmaxf(fabsf(uz), 0.1f);
+            } else if (hit_z_r(2.50f, 0.50f)) {
+                mm_id = 56; ov_code = 2; fill_X0 = fill_dE = fill_lam = 1.0f;
+                ds_win_override = 0.0015f / fmaxf(fabsf(uz), 0.1f);
+            }
+        }
+        if (ds_win_override == 0.0f && mz >= -6.965f && mz <= -0.741f) {
+            float rw0 = 0.762f + (-0.741f - pz0) * 0.0647f;
+            float rw1 = 0.762f + (-0.741f - z)   * 0.0647f;
+            if ((r0 <= rw0 && r1 > rw1) || (r0 >= rw0 && r1 < rw1)) {
+                mm_id = 59; ov_code = 10; fill_X0 = fill_dE = fill_lam = 1.0f;
+                float ur = sqrtf(fmaxf(ux * ux + uy * uy, 1e-6f));
+                ds_win_override = 0.0127f / fmaxf(ur, 0.15f);
+            }
+        }
+    }
+}
+
 // Returns override material code:
-//  0 = leave matmap3d untouched
-//  1 = force vacuum (suppress C_L solid-target voxel)
-//  2 = G4_Al (id 56)
-//  3 = G4_C  (id 57)
-//  4 = G4_Sn (id 58)
-//  5 = lAr_target (c_lar_mat_entry)
-__device__ __forceinline__ int target_override_code(
+//   0  = leave matmap3d untouched
+//   1  = force vacuum (suppress C_L volume)
+//   2  = G4_Al     (id 56)
+//   3  = G4_C      (id 57)
+//   4  = G4_Sn     (id 58)
+//   5  = lAr_target (c_lar_mat_entry)
+//   6  = G4_lH2     (c_lh2_mat_entry)
+//   7  = LD2        (c_ld2_mat_entry)
+//   8  = lHeTarget  (c_lhe_mat_entry)
+//   9  = G4_Ca      (c_ca_mat_entry)
+//   10 = G4_KAPTON  (id 59)
+//   11 = rohacell   (id 60)
+__device__ __noinline__ int target_override_code(
     int target_mode, float mx, float my, float mz,
     uint8_t mm_id, uint8_t mm_vol_class)
 {
     if (target_mode == 0) return 0;
     float r2 = mx * mx + my * my;
-    if (r2 > 3.6f * 3.6f || mz < -17.0f || mz > 0.0f) return 0;
+    static constexpr float C55 = 0.5735764f, S55 = 0.8191520f;
+    static constexpr float C27 = 0.8870108f, S27 = 0.4617486f;
 
-    // 1) Exact target assembly volumes for C_S (mode=1) and Ar (mode=2)
-    // Shared flag_shaft: pos=(0, -2.9705, -9.1155), r=[0.2665, 0.3175], hz=7.345
-    if (fabsf(mz + 9.1155f) <= 7.345f) {
-        float d2 = mx * mx + (my + 2.9705f) * (my + 2.9705f);
-        if (d2 >= 0.2665f * 0.2665f && d2 <= 0.3175f * 0.3175f) return 2; // G4_Al
+    // Fast bounding guard per group (scatteringChamber extends to r~5.0, z~[-18,+25] for Cx4/Snx4)
+    if (target_mode <= 3) {
+        if (r2 > 3.6f * 3.6f || mz < -17.0f || mz > 0.0f) return 0;
+    } else if (target_mode == 4 || target_mode == 5) {
+        if (r2 > 5.2f * 5.2f || mz < -18.0f || mz > 25.0f) return 0;
+    } else if (target_mode == 6) {
+        if (r2 > 3.6f * 3.6f || mz < -17.0f || mz > 16.0f) return 0;
+    } else {
+        if (r2 > 3.6f * 3.6f || mz < -17.0f || mz > 4.0f) return 0;
     }
+
     if (target_mode == 1) {
-        // C_S: Carbon at (0,0,-2.10), rot 0; Tin at (-2.4333,-1.2667,-2.10), rot -55 deg
-        static constexpr float C55 = 0.5735764f, S55 = 0.8191520f;
+        // C_S: short cryocell + C on beam, Sn at -55 deg
+        if (fabsf(mz + 9.1155f) <= 7.345f) {
+            float d2 = mx * mx + (my + 2.9705f) * (my + 2.9705f);
+            if (d2 >= 0.2665f * 0.2665f && d2 <= 0.3175f * 0.3175f) return 2;
+        }
         if (target_pt_in_rotbox(mx, my, mz, 0.0f, 0.0f, -2.10f, 1.0f, 0.0f, 0.175f, 0.405f, 0.10f)) return 3;
         if (target_pt_in_rotbox(mx, my, mz, -2.43329f, -1.26669f, -2.10f, C55, -S55, 0.175f, 0.405f, 0.10f)) return 4;
         if (target_pt_in_rotbox(mx, my, mz, 0.0f, -0.3415f, -2.2355f, 1.0f, 0.0f, 0.167f, 0.1905f, 0.0355f)) return 2;
@@ -357,22 +505,104 @@ __device__ __forceinline__ int target_override_code(
         if (target_pt_in_pole(mx, my, mz, 0.0f, -1.5925f, -2.1515f, 1.0f, 0.0f, 0.084f, 0.1195f, 1.0605f)) return 2;
         if (target_pt_in_pole(mx, my, mz, -1.12879f, -2.18011f, -2.1515f, C55, S55, 0.084f, 0.1195f, 1.0605f)) return 2;
     } else if (target_mode == 2) {
-        // Ar: lAr_target_cell polycone z_lab=[-5.737, -5.263]
+        // Ar: short cryocell lAr + C/Sn at +-27.5 deg
+        if (fabsf(mz + 9.1155f) <= 7.345f) {
+            float d2 = mx * mx + (my + 2.9705f) * (my + 2.9705f);
+            if (d2 >= 0.2665f * 0.2665f && d2 <= 0.3175f * 0.3175f) return 2;
+        }
         float r_lar = target_lar_rmax(mz);
         if (r_lar > 0.0f && r2 <= r_lar * r_lar) return 5;
-        // Foils & flags rotated +-27.5 deg
-        static constexpr float C27 = 0.8870108f, S27 = 0.4617486f;
         if (target_pt_in_rotbox(mx, my, mz,  1.37162f, -0.33563f, -2.10f, C27,  S27, 0.175f, 0.405f, 0.10f)) return 3;
         if (target_pt_in_rotbox(mx, my, mz, -1.37162f, -0.33563f, -2.10f, C27, -S27, 0.175f, 0.405f, 0.10f)) return 4;
         if (target_pt_in_rotbox(mx, my, mz,  1.21394f, -0.63855f, -2.2355f, C27,  S27, 0.167f, 0.1905f, 0.0355f)) return 2;
         if (target_pt_in_rotbox(mx, my, mz, -1.21394f, -0.63855f, -2.2355f, C27, -S27, 0.167f, 0.1905f, 0.0355f)) return 2;
         if (target_pt_in_pole(mx, my, mz,  0.63629f, -1.74820f, -2.1515f, C27, -S27, 0.084f, 0.1195f, 1.0605f)) return 2;
         if (target_pt_in_pole(mx, my, mz, -0.63629f, -1.74820f, -2.1515f, C27,  S27, 0.084f, 0.1195f, 1.0605f)) return 2;
+    } else if (target_mode == 3) {
+        // Sn_L: short cryocell empty + Sn on beam, C at +55 deg (z_lab = z_local - 3.0)
+        if (fabsf(mz + 9.2255f) <= 7.235f) {
+            float d2 = mx * mx + (my + 3.0205f) * (my + 3.0205f);
+            if (d2 >= 0.2665f * 0.2665f && d2 <= 0.3175f * 0.3175f) return 2;
+        }
+        if (target_pt_in_rotbox(mx, my, mz, 0.0f, 0.0f, -2.32f, 1.0f, 0.0f, 0.245f, 0.455f, 0.10f)) return 4;
+        if (target_pt_in_rotbox(mx, my, mz,  2.47425f, -1.28801f, -2.32f, C55, S55, 0.245f, 0.455f, 0.10f)) return 3;
+        if (target_pt_in_rotbox(mx, my, mz, 0.0f, -0.3915f, -2.4555f, 1.0f, 0.0f, 0.167f, 0.1905f, 0.0355f)) return 2;
+        if (target_pt_in_rotbox(mx, my, mz,  2.15355f, -1.51257f, -2.4555f, C55, S55, 0.167f, 0.1905f, 0.0355f)) return 2;
+        if (target_pt_in_pole(mx, my, mz, 0.0f, -1.6425f, -2.3715f, 1.0f, 0.0f, 0.084f, 0.1195f, 1.0605f)) return 2;
+        if (target_pt_in_pole(mx, my, mz,  1.12879f, -2.23011f, -2.3715f, C55, -S55, 0.084f, 0.1195f, 1.0605f)) return 2;
+    } else if (target_mode == 4 || target_mode == 5) {
+        // Cx4 (4) / Snx4 (5): NO scattering chamber in official CVMFS 5.14 gcards!
+        // Shared flag_shaft at (0, -3.0205, -8.8655), hz=8.145
+        if (fabsf(mz + 8.8655f) <= 8.145f) {
+            float d2 = mx * mx + (my + 3.0205f) * (my + 3.0205f);
+            if (d2 >= 0.2665f * 0.2665f && d2 <= 0.3175f * 0.3175f) return 2;
+        }
+        static constexpr float ZF[4] = {-4.875f, -3.625f, -2.375f, -1.125f};
+        bool is_snx4 = (target_mode == 5);
+        int side_mat = is_snx4 ? 3 : 4;
+        float sx = is_snx4 ? 1.0f : -1.0f;
+        for (int k = 0; k < 4; ++k) {
+            float zf = ZF[k];
+            // Off-axis foil (beam-axis 0.05 cm foil handled by exact hit_z midplane crossing!)
+            if (target_pt_in_rotbox(mx, my, mz, sx * 2.47424f, -1.28800f, zf, C55, sx * S55, 0.2397f, 0.455f, 0.025f)) return side_mat;
+            if (target_pt_in_rotbox(mx, my, mz, 0.0f, -0.3915f, zf - 0.0605f, 1.0f, 0.0f, 0.167f, 0.1905f, 0.0355f)) return 2;
+            if (target_pt_in_rotbox(mx, my, mz, sx * 2.15355f, -1.51256f, zf - 0.0605f, C55, sx * S55, 0.167f, 0.1905f, 0.0355f)) return 2;
+            if (target_pt_in_pole(mx, my, mz, 0.0f, -1.6425f, zf + 0.0235f, 1.0f, 0.0f, 0.084f, 0.1195f, 1.0605f)) return 2;
+            if (target_pt_in_pole(mx, my, mz, sx * 1.12879f, -2.23011f, zf + 0.0235f, C55, -sx * S55, 0.084f, 0.1195f, 1.0605f)) return 2;
+        }
+        // Suppress ALL C_L target & short-cryocell & scatteringChamber volumes inside Cx4/Snx4 envelope
+        if (mm_vol_class == clas12_matmap::VC_TARGET && (mm_id == 56 || mm_id == 57 || mm_id == 58 || mm_id == 59 || mm_id == 60)) {
+            return 1;
+        }
+        return 0;
+    } else if (target_mode == 6) {
+        // Ca: 2mm Ca disk + Rohacell holders + Kapton caps (125um Cell_Wall handled by exact hit_r_shell!)
+        if (fabsf(mz + 2.998f) <= 0.10f) {
+            if (r2 <= 0.635f * 0.635f) return 9; // G4_Ca
+            if (r2 <= 1.387f * 1.387f) return 11; // Retainer (rohacell)
+        }
+        if ((fabsf(mz + 3.348f) <= 0.25f || fabsf(mz + 2.648f) <= 0.25f) &&
+            r2 >= 0.50f * 0.50f && r2 <= 1.387f * 1.387f) return 11; // Holder Part 1/2 (rohacell)
+        if (fabsf(mz + 5.2865f) <= 1.6885f && r2 >= 1.087f * 1.087f && r2 <= 1.387f * 1.387f) return 10; // Ent_Cap_1
+        if (fabsf(mz + 8.000f) <= 1.025f && r2 >= 0.380f * 0.380f && r2 <= 1.375f * 1.375f) return 10;  // Ent_Cap_2
+        if (fabsf(mz + 9.750f) <= 0.725f && r2 >= 0.380f * 0.380f && r2 <= 2.925f * 2.925f) return 10;  // Ent_Cap_3
+        if (fabsf(mz - 11.016f) <= 0.470f && r2 >= 1.408f * 1.408f && r2 <= 1.423f * 1.423f) return 10; // Ex_Cap_1
+        if (mz >= 11.487f && mz <= 11.911f) {
+            float f = (mz - 11.487f) / (11.911f - 11.487f);
+            float ri = 1.408f + f * (0.644f - 1.408f);
+            float ro = ri + 0.015f;
+            if (r2 >= ri * ri && r2 <= ro * ro) return 10; // Ex_Cap_2
+        }
+        if (mm_vol_class == clas12_matmap::VC_TARGET && (mm_id == 56 || mm_id == 57 || mm_id == 58 || mm_id == 59)) {
+            return 1;
+        }
+        return 0;
+    } else {
+        // 5-cm liquid cryocell: H (7), D (8), He (9)
+        float r_cell = target_5cm_rmax(mz);
+        if (r_cell > 0.0f && r2 <= r_cell * r_cell) {
+            return (target_mode == 7) ? 6 : ((target_mode == 8) ? 7 : 8);
+        }
+        // TargetBaseTubeTorlon (G4_KAPTON in cad_default.gxml)
+        if (mz >= -11.624f && mz <= -5.258f) {
+            if (mz >= -5.60f && r2 >= 0.50f * 0.50f && r2 <= 0.775f * 0.775f) return 10;
+            if (mz <= -11.10f && r2 >= 0.60f * 0.60f && r2 <= 0.875f * 0.875f) return 10;
+            if (r2 >= 0.765f * 0.765f && r2 <= 0.775f * 0.775f) return 10;
+        }
+        // TargetEndCapKapton (small lip/flange at downstream end)
+        if (mz >= -1.142f && mz <= -0.583f && r2 >= 0.500f * 0.500f && r2 <= 0.799f * 0.799f) {
+            if (mz >= -0.78f && r2 >= 0.500f * 0.500f) return 10;
+        }
+        // Suppress C_L solid-target & short-cryocell Kapton (keep scatteringChamber id=60!)
+        if (mm_vol_class == clas12_matmap::VC_TARGET && (mm_id == 56 || mm_id == 57 || mm_id == 58 || mm_id == 59)) {
+            return 1;
+        }
+        return 0;
     }
 
-    // 2) Suppress C_L's baked-in solid-target volumes (G4_Al=56, G4_C=57, G4_Sn=58) inside target chamber
+    // Group A (modes 1,2,3): suppress C_L's baked-in solid-target volumes (keep short-cryocell Kapton 59 & chamber 60)
     if (mm_vol_class == clas12_matmap::VC_TARGET && (mm_id == 56 || mm_id == 57 || mm_id == 58)) {
-        return 1; // force vacuum
+        return 1;
     }
     return 0;
 }
@@ -656,26 +886,22 @@ __global__ void k_transport_tracks(
             float fill_X0 = 0.0f, fill_dE = 0.0f, fill_lam = 0.0f;
             matmap3d_lookup(matmap3d, mx, my, mz, mm_id, fill_X0, fill_dE, fill_lam);
             float ds_win_override = 0.0f;
-            int ov_code = target_override_code(target_mode, mx, my, mz, mm_id, matmap3d.mats[mm_id].vol_class);
-            if (ov_code == 1) { mm_id = 0; fill_X0 = fill_dE = fill_lam = 0.0f; }
-            else if (ov_code == 2) { mm_id = 56; fill_X0 = fill_dE = fill_lam = 1.0f; }
-            else if (ov_code == 3) { mm_id = 57; fill_X0 = fill_dE = fill_lam = 1.0f; }
-            else if (ov_code == 4) { mm_id = 58; fill_X0 = fill_dE = fill_lam = 1.0f; }
-            else if (ov_code == 5) { fill_X0 = fill_dE = fill_lam = 1.0f; }
-            // Exact 30 um Al entrance/exit window crossings for Ar cryocell (zero aliasing!)
-            if (target_mode == 2 && fabsf(uz) > 0.05f) {
-                auto hit_z = [&](float zw, float rmax_w) -> bool {
-                    if ((pz0 <= zw && z > zw) || (pz0 >= zw && z < zw)) {
-                        float f = (zw - pz0) / (z - pz0);
-                        float wx = px0 + f * (x - px0), wy = py0 + f * (y - py0);
-                        return (wx * wx + wy * wy) <= rmax_w * rmax_w;
-                    }
-                    return false;
-                };
-                if (hit_z(-5.7485f, 0.295f) || hit_z(-5.2515f, 0.500f)) {
-                    mm_id = 56; ov_code = 2; fill_X0 = fill_dE = fill_lam = 1.0f;
-                    ds_win_override = 0.003f / fmaxf(fabsf(uz), 0.1f);
+            int ov_code = (target_mode != 0) ? target_override_code(target_mode, mx, my, mz, mm_id, matmap3d.mats[mm_id].vol_class) : 0;
+            if (ov_code != 0) {
+                if (ov_code == 1) { mm_id = 0; fill_X0 = fill_dE = fill_lam = 0.0f; }
+                else {
+                    fill_X0 = fill_dE = fill_lam = 1.0f;
+                    if (ov_code == 2) mm_id = 56;
+                    else if (ov_code == 3) mm_id = 57;
+                    else if (ov_code == 4) mm_id = 58;
+                    else if (ov_code == 10) mm_id = 59;
+                    else if (ov_code == 11) mm_id = 60;
                 }
+            }
+            if (target_mode >= 2 && r0 < 3.6f && mz >= -10.0f && mz <= 13.0f) {
+                target_exact_crossing(target_mode, px0, py0, pz0, x, y, z, mx, my, mz,
+                                      r0, r1, ux, uy, uz, ov_code, mm_id,
+                                      fill_X0, fill_dE, fill_lam, ds_win_override);
             }
             if (ov_code == 0) {
                 int ft_ov = ft_cal_override_code(mx, my, mz, sqrtf(mx * mx + my * my));
@@ -684,7 +910,13 @@ __global__ void k_transport_tracks(
                     fill_X0 = fill_dE = fill_lam = 1.0f;
                 }
             }
-            const clas12_matmap::MatEntry& me = (ov_code == 5) ? c_lar_mat_entry : matmap3d.mats[mm_id];
+            const clas12_matmap::MatEntry& me =
+                (ov_code == 5) ? c_lar_mat_entry :
+                (ov_code == 6) ? c_lh2_mat_entry :
+                (ov_code == 7) ? c_ld2_mat_entry :
+                (ov_code == 8) ? c_lhe_mat_entry :
+                (ov_code == 9) ? c_ca_mat_entry  :
+                matmap3d.mats[mm_id];
             // Zero double-counting guard: active scintillators (CTOF/CND/FTOF) & ECAL scored by dedicated Bragg/shower kernels!
             // Non-sensitive CAD lightguides/wrapping/supports (is_sensitive==0) & ALL BST/BMT/DC/Target/HTCC/FMT/Torus/Solenoid/LTCC/RICH ARE applied here!
             // Exact r_cyl >= 25.15f matches score_ctof R_CTOF_IN (restores skipped r=25.10 cm 0.0705 g/cm^2 voxel at p_CD stopping edge!)

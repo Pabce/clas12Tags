@@ -302,7 +302,7 @@ struct Clas12GpuSimulator::Impl {
     MaterialMap3DHost matmap3d{};
     float tor_scale = -1.0f;
     float sol_scale = -1.0f;
-    int target_mode = 0; // 0=C_L, 1=C_S, 2=Ar
+    int target_mode = 0; // 0=C_L,1=C_S,2=Ar,3=Sn_L,4=Cx4,5=Snx4,6=Ca,7=H,8=D,9=He
     MagFieldHost mf{};
     size_t static_vram = 0;
 
@@ -609,13 +609,21 @@ bool Clas12GpuSimulator::init(const std::string& data_dir,
     if (const char* et = getenv("CLAS12_TORUS_SCALE"))    { if (et[0]) impl_->tor_scale = (float)atof(et); }
     if (const char* es = getenv("CLAS12_SOLENOID_SCALE")) { if (es[0]) impl_->sol_scale = (float)atof(es); }
     if (const char* em = getenv("CLAS12_TARGET_MODE")) {
-        if (strcmp(em, "C_S") == 0 || strcmp(em, "CS") == 0) impl_->target_mode = 1;
-        else if (strcmp(em, "Ar") == 0 || strcmp(em, "AR") == 0 || strcmp(em, "Ar40") == 0) impl_->target_mode = 2;
+        if (strcmp(em, "C_S") == 0 || strcmp(em, "CS") == 0 || strcmp(em, "C12_S") == 0) impl_->target_mode = 1;
+        else if (strcmp(em, "Ar") == 0 || strcmp(em, "AR") == 0 || strcmp(em, "Ar40") == 0 || strcmp(em, "lAr") == 0) impl_->target_mode = 2;
+        else if (strcmp(em, "Sn_L") == 0 || strcmp(em, "SN_L") == 0 || strcmp(em, "Sn") == 0 || strcmp(em, "Sn120") == 0) impl_->target_mode = 3;
+        else if (strcmp(em, "Cx4") == 0 || strcmp(em, "CX4") == 0 || strcmp(em, "C4") == 0) impl_->target_mode = 4;
+        else if (strcmp(em, "Snx4") == 0 || strcmp(em, "SNX4") == 0 || strcmp(em, "Sn4") == 0) impl_->target_mode = 5;
+        else if (strcmp(em, "Ca") == 0 || strcmp(em, "CA") == 0 || strcmp(em, "Ca40") == 0 || strcmp(em, "Ca48") == 0 || strcmp(em, "40Ca") == 0 || strcmp(em, "48Ca") == 0) impl_->target_mode = 6;
+        else if (strcmp(em, "H") == 0 || strcmp(em, "LH2") == 0 || strcmp(em, "lH2") == 0 || strcmp(em, "H1") == 0 || strcmp(em, "1H") == 0) impl_->target_mode = 7;
+        else if (strcmp(em, "D") == 0 || strcmp(em, "LD2") == 0 || strcmp(em, "lD2") == 0 || strcmp(em, "D2") == 0 || strcmp(em, "2H") == 0) impl_->target_mode = 8;
+        else if (strcmp(em, "He") == 0 || strcmp(em, "HE") == 0 || strcmp(em, "He4") == 0 || strcmp(em, "4He") == 0 || strcmp(em, "lHe") == 0) impl_->target_mode = 9;
         else impl_->target_mode = 0;
     }
+    static const char* kTargetNames[10] = {"C_L", "C_S", "Ar", "Sn_L", "Cx4", "Snx4", "Ca", "H", "D", "He"};
     fprintf(stderr, "[cuda-clas12-sim] Runtime config: torus=%.4f solenoid=%.4f target_mode=%d (%s)\n",
             impl_->tor_scale, impl_->sol_scale, impl_->target_mode,
-            impl_->target_mode == 2 ? "Ar" : (impl_->target_mode == 1 ? "C_S" : "C_L"));
+            kTargetNames[(impl_->target_mode >= 0 && impl_->target_mode < 10) ? impl_->target_mode : 0]);
     impl_->mf.load(magfield_dir + "/Symm_solenoid_r601_phi1_z1201_13June2018.dat",
                    magfield_dir + "/Symm_torus_r2501_phi16_z251_24Apr2018.dat",
                    impl_->sol_scale, -3.0f, impl_->tor_scale, 0.0f);
